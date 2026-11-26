@@ -1,0 +1,37 @@
+name: Compilar APK Nexus
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Preparar Gradle
+        run: chmod +x nexus/gradlew
+
+      - name: Compilar APK
+        working-directory: nexus
+        run: ./gradlew assembleDebug
+
+      - name: Guardar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexus-APK
+          path: nexus/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

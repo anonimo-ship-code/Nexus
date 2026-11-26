@@ -1,0 +1,49 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+dependencies {
+    // Low-level API: used directly, without registering/replacing Android's provider.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (CaptureActivity) + ZXing core (QR encode)
+
+    testImplementation("junit:junit:4.13.2")
+}
+
+android {
+    namespace = "org.nexus.p2p"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "org.nexus.p2p"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.2.0-phase2"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+

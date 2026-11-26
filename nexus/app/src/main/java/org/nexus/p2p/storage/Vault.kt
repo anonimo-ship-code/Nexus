@@ -1,0 +1,84 @@
+package org.nexus.p2p.storage
+
+import java.io.File
+import java.security.MessageDigest
+import org.nexus.p2p.security.CryptoFailure
+import org.nexus.p2p.security.Hkdf
+import org.nexus.p2p.security.KalynaGcm
+import org.nexus.p2p.security.Wire
+
+/** Supplies the 64-byte master key. On Android it is wrapped by the Keystore (see AndroidKeystoreMasterKey). */
+interface MasterKeySource {
+    fun load(): ByteArray
+}
+
+/**
+ * Encrypted local state: one name -> bytes map, stored as a single Kalyna-512/512-GCM file,
+ * rewritten atomically on every change. [file] == null keeps everything in memory (tests).
+ * Note: an attacker who can replace the file with an older copy is not detected (no rollback counter yet).
+ */
+class Vault(private val file: File?, masterKey: ByteArray) {
+    private val key = Hkdf.sha512(masterKey, ByteArray(0), Wire.ascii("NEXUS/v1/vault"), KalynaGcm.KEY_BYTES)
+    private val aad = MessageDigest.getInstance("SHA-512").digest(Wire.ascii("NEXUS/v1/vault-aad"))
+    private val data = LinkedHashMap<String, ByteArray>()
+
+    init {
+        if (file != null && file.exists()) {
+            val raw = file.readBytes()
+            if (raw.size < KalynaGcm.NONCE_BYTES + 128) throw CryptoFailure("Vault file is corrupt.")
+            val packet = KalynaGcm.Packet(
+                raw.copyOfRange(0, KalynaGcm.NONCE_BYTES),
+                raw.copyOfRange(KalynaGcm.NONCE_BYTES, raw.size)
+            )
+            load(KalynaGcm.decrypt(key, aad, packet))
+        }
+    }
+
+    @Synchronized fun get(name: String): ByteArray? = data[name]?.copyOf()
+
+    @Synchronized fun put(name: String, value: ByteArray) {
+        data[name] = value.copyOf()
+        commit()
+    }
+
+    @Synchronized fun putAll(values: Map<String, ByteArray>) {
+        for ((name, value) in values) data[name] = value.copyOf()
+        commit()
+    }
+
+    @Synchronized fun delete(name: String) {
+        if (data.remove(name) != null) commit()
+    }
+
+    @Synchronized fun names(prefix: String = ""): List<String> = data.keys.filter { it.startsWith(prefix) }
+
+    /** Plain serialisation of selected entries (for backups). The caller must encrypt it. */
+    @Synchronized fun snapshot(excludePrefixes: List<String> = emptyList()): ByteArray =
+        serialize(data.filterKeys { name -> excludePrefixes.none { name.startsWith(it) } })
+
+    /** Merges a snapshot produced by [snapshot] into this vault. */
+    @Synchronized fun restore(snapshot: ByteArray) {
+        load(snapshot)
+        commit()
+    }
+
+    private fun serialize(map: Map<String, ByteArray>): ByteArray =
+        Wire.concat(map.flatMap { listOf(Wire.utf8(it.key), it.value) })
+
+    private fun load(plain: ByteArray) {
+        val fields = Wire.split(plain)
+        if (fields.size % 2 != 0) throw CryptoFailure("Vault content is corrupt.")
+        for (i in fields.indices step 2) data[Wire.string(fields[i])] = fields[i + 1]
+    }
+
+    private fun commit() {
+        if (file == null) return
+        val packet = KalynaGcm.encrypt(key, aad, serialize(data))
+        val temp = File(file.parentFile, file.name + ".tmp")
+        temp.writeBytes(packet.nonce + packet.ciphertextAndTag)
+        if (!temp.renameTo(file)) {
+            file.delete()
+            if (!temp.renameTo(file)) throw CryptoFailure("Could not write the vault.")
+        }
+    }
+}

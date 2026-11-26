@@ -1,0 +1,114 @@
+package org.nexus.p2p.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Bundle
+import android.widget.ScrollView
+import org.nexus.p2p.messaging.Messenger
+
+class SettingsActivity : Activity() {
+    private lateinit var messenger: Messenger
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        messenger = nexus.messenger
+        val s = messenger.settings()
+        val root = column()
+        root.applySystemInsets()
+        root.addView(label("Ajustes", 22f))
+
+        val alias = input("Tu nombre visible", s.alias)
+        val port = input("Puerto de escucha (7777)", s.listenPort.toString())
+        val relays = input("Relés (host:puerto, uno por línea)", s.relays.joinToString("\n"), 3)
+        val extra = input("Direcciones públicas (host:puerto, para Internet directo)", s.extraAddresses.joinToString("\n"), 2)
+        root.addView(label("Nombre")); root.addView(alias)
+        root.addView(label("Puerto")); root.addView(port)
+        root.addView(label("Relés")); root.addView(relays)
+        root.addView(label("Direcciones públicas")); root.addView(extra)
+
+        root.addView(button("Guardar y reiniciar red") {
+            try {
+                messenger.updateSettings(
+                    alias.text.toString(), port.text.toString().trim().toInt(),
+                    lines(relays.text.toString()), lines(extra.text.toString())
+                )
+                messenger.stop(); messenger.start()
+                toast("Guardado. Reparte tu tarjeta de nuevo: la dirección o los relés pueden haber cambiado.")
+            } catch (e: Exception) { toast("Error: ${e.message}") }
+        })
+        root.addView(button(if (nexus.relayRunning) "Detener mi relé (puerto 9000)" else "Ser relé para otros (puerto 9000)") {
+            try { nexus.setRelayEnabled(!nexus.relayRunning); recreate() } catch (e: Exception) { toast("Relé: ${e.message}") }
+        })
+        if (BluetoothMeshTransport.supported(this)) {
+            root.addView(button("Red Bluetooth: ${MeshSetup.describe(this)} (tocar para cambiar)") { chooseMesh() })
+            val (count, bytes) = nexus.mesh.carried()
+            root.addView(label("Mensajes de otras personas que llevas: $count (${bytes / 1024} KB)"))
+        }
+        root.addView(button(if (nexus.backgroundEnabled) "Segundo plano: ACTIVADO (tocar para desactivar)" else "Segundo plano: DESACTIVADO (tocar para activar)") {
+            val on = !nexus.backgroundEnabled
+            nexus.backgroundEnabled = on
+            if (on) org.nexus.p2p.NexusService.start(this) else org.nexus.p2p.NexusService.stop(this)
+            recreate()
+        })
+        root.addView(button("Ajustes de batería (permitir uso sin restricciones)") {
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        root.addView(button("Rotar claves de sesión") {
+            messenger.rotatePrekeys(); toast("Claves nuevas creadas. Comparte tu tarjeta actualizada.")
+        })
+        root.addView(button("Crear copia de seguridad") { backup() })
+        root.addView(button("Restaurar copia de seguridad") { restore() })
+        setContentView(ScrollView(this).apply { addView(root); applySystemInsets() })
+    }
+
+    private fun chooseMesh() {
+        val modes = arrayOf(org.nexus.p2p.mesh.MeshMode.RELAY, org.nexus.p2p.mesh.MeshMode.ENDPOINT, org.nexus.p2p.mesh.MeshMode.OFF)
+        val names = arrayOf("Relé: ayudar a reenviar mensajes cifrados de otros", "Solo mis mensajes", "Apagada")
+        AlertDialog.Builder(this).setTitle("Red Bluetooth").setItems(names) { _, i ->
+            MeshSetup.configure(this, modes[i]); recreate()
+        }.setNegativeButton("Cancelar", null).show()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        MeshSetup.onPermissionsResult(this, requestCode, grantResults)
+    }
+
+    private fun lines(text: String) = text.split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun backup() {
+        val password = input("Contraseña de la copia")
+        ask("Copia de seguridad", password, "Crear") {
+            val pw = password.text.toString()
+            if (pw.length < 8) { toast("Usa al menos 8 caracteres"); return@ask }
+            toast("Cifrando y repartiendo fragmentos…")
+            Thread {
+                try {
+                    val result = messenger.createBackup(pw)
+                    runOnUiThread {
+                        AlertDialog.Builder(this).setTitle("Frase de recuperación")
+                            .setMessage("${result.phrase}\n\nGuárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3). Configura al menos 3 relés para repartirlos.")
+                            .setPositiveButton("La he guardado", null).show()
+                    }
+                } catch (e: Exception) { runOnUiThread { toast("Error: ${e.message}") } }
+            }.start()
+        }
+    }
+
+    private fun restore() {
+        val box = column()
+        val phrase = input("Frase de recuperación")
+        val password = input("Contraseña")
+        val relays = input("Relés (host:puerto, uno por línea)", messenger.settings().relays.joinToString("\n"), 3)
+        box.addView(phrase); box.addView(password); box.addView(relays)
+        ask("Restaurar copia", box, "Restaurar") {
+            toast("Buscando fragmentos…")
+            Thread {
+                try {
+                    messenger.restoreBackup(phrase.text.toString(), password.text.toString(), lines(relays.text.toString()))
+                    runOnUiThread { toast("Copia restaurada"); finish() }
+                } catch (e: Exception) { runOnUiThread { toast("No se pudo restaurar: ${e.message}") } }
+            }.start()
+        }
+    }
+}

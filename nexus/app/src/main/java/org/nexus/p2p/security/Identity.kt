@@ -1,0 +1,71 @@
+package org.nexus.p2p.security
+
+import java.security.MessageDigest
+import java.security.SecureRandom
+import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
+import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
+
+/**
+ * Local installation identity: random 16-byte id plus an Ed25519 signing key.
+ * The seed returned by [exportSeed] must only ever be stored wrapped by the Android Keystore.
+ */
+class LocalIdentity private constructor(
+    val id: ByteArray,
+    private val signingKey: Ed25519PrivateKeyParameters
+) {
+    val signingPublicKey: ByteArray = signingKey.generatePublicKey().encoded
+
+    fun sign(message: ByteArray): ByteArray {
+        val signer = Ed25519Signer()
+        signer.init(true, signingKey)
+        signer.update(message, 0, message.size)
+        return signer.generateSignature()
+    }
+
+    fun exportSeed(): ByteArray = signingKey.encoded
+
+    companion object {
+        const val ID_BYTES = 16
+        private val random = SecureRandom()
+
+        fun generate(): LocalIdentity {
+            val generator = Ed25519KeyPairGenerator()
+            generator.init(Ed25519KeyGenerationParameters(random))
+            val pair = generator.generateKeyPair()
+            return LocalIdentity(
+                ByteArray(ID_BYTES).also(random::nextBytes),
+                pair.private as Ed25519PrivateKeyParameters
+            )
+        }
+
+        fun restore(id: ByteArray, seed: ByteArray): LocalIdentity {
+            require(id.size == ID_BYTES) { "Invalid identity id." }
+            return LocalIdentity(id.copyOf(), Ed25519PrivateKeyParameters(seed, 0))
+        }
+    }
+}
+
+object IdentityVerifier {
+    fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
+        if (publicKey.size != 32 || signature.size != 64) return false
+        return try {
+            val verifier = Ed25519Signer()
+            verifier.init(false, Ed25519PublicKeyParameters(publicKey, 0))
+            verifier.update(message, 0, message.size)
+            verifier.verifySignature(signature)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 240-bit fingerprint shown as 12 groups of 5 hex characters, for out-of-band comparison. */
+    fun fingerprint(publicKey: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-512")
+        digest.update(Wire.ascii("NEXUS-FP-v1"))
+        val hex = digest.digest(publicKey).copyOf(30).joinToString("") { "%02x".format(it) }
+        return hex.chunked(5).joinToString(" ")
+    }
+}

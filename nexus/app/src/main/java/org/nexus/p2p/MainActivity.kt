@@ -1,0 +1,199 @@
+package org.nexus.p2p
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.widget.ImageView
+import com.google.zxing.integration.android.IntentIntegrator
+import org.nexus.p2p.app.QrImage
+import android.os.Bundle
+import android.widget.ArrayAdapter
+import android.widget.ListView
+import org.nexus.p2p.app.ChatActivity
+import org.nexus.p2p.app.SettingsActivity
+import org.nexus.p2p.app.applySystemInsets
+import org.nexus.p2p.app.ask
+import org.nexus.p2p.app.button
+import org.nexus.p2p.app.clipboardText
+import org.nexus.p2p.app.column
+import org.nexus.p2p.app.copyToClipboard
+import org.nexus.p2p.app.input
+import org.nexus.p2p.app.label
+import org.nexus.p2p.app.nexus
+import org.nexus.p2p.app.row
+import org.nexus.p2p.app.share
+import org.nexus.p2p.app.toast
+import org.nexus.p2p.messaging.Messenger
+import org.nexus.p2p.messaging.MessengerListener
+
+class MainActivity : Activity(), MessengerListener {
+    private class Row(val title: String, val conversation: String)
+
+    private var messenger: Messenger? = null
+    private var rows: List<Row> = emptyList()
+    private lateinit var list: ListView
+    private lateinit var status: android.widget.TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = column()
+        root.applySystemInsets()
+        root.addView(label("NEXUS", 26f))
+        status = label("")
+        root.addView(status)
+
+        val bar = row()
+        bar.addView(button("Mi tarjeta") { showMyCard() })
+        bar.addView(button("Añadir") { addContact() })
+        bar.addView(button("Grupo") { newGroup() })
+        bar.addView(button("Ajustes") { startActivity(Intent(this, SettingsActivity::class.java)) })
+        root.addView(bar)
+
+        list = ListView(this)
+        list.setOnItemClickListener { _, _, position, _ ->
+            startActivity(Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, rows[position].conversation))
+        }
+        root.addView(list)
+        setContentView(root)
+
+        try {
+            val m = nexus.messenger
+            m.start()
+            messenger = m
+            if (nexus.backgroundEnabled) NexusService.start(this)
+            nexus.applyMeshMode()
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+            else askMeshIfNeeded()
+        } catch (e: Exception) {
+            status.text = "No se pudo iniciar: ${e.message}"
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        nexus.addListener(this)
+        refresh()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        org.nexus.p2p.app.MeshSetup.onPermissionsResult(this, requestCode, grantResults)
+        if (requestCode == 1) askMeshIfNeeded() // ask about the mesh only after the notification prompt is gone
+    }
+
+    private fun askMeshIfNeeded() {
+        if (org.nexus.p2p.app.MeshSetup.shouldAsk(this)) org.nexus.p2p.app.MeshSetup.askConsent(this)
+    }
+
+    override fun onPause() {
+        nexus.removeListener(this)
+        super.onPause()
+    }
+
+    override fun onContactsChanged() = refresh()
+    override fun onGroupsChanged() = refresh()
+    override fun onMessage(conversationId: String, message: org.nexus.p2p.messaging.ChatMessage) = refresh()
+    override fun onUnknownSender(fingerprint: String) =
+        toast("Mensaje de alguien que no está en tus contactos. Huella: $fingerprint")
+
+    private fun refresh() {
+        val m = messenger ?: return
+        val s = m.settings()
+        status.text = "Tú: ${s.alias}   ·   huella ${m.myFingerprint.take(17)}…"
+        val items = ArrayList<Row>()
+        for (g in m.groups()) items += Row("👥 ${g.name}  (${m.conversation("g:${g.idHex}").size})", "g:${g.idHex}")
+        for (c in m.contacts()) {
+            val last = m.conversation(c.id).lastOrNull()?.text?.take(40) ?: "sin mensajes"
+            items += Row("${c.alias}${if (c.verified) " ✓" else ""}\n$last", c.id)
+        }
+        rows = items
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items.map { it.title })
+    }
+
+    private fun showMyCard() {
+        val m = messenger ?: return
+        val text = m.myCard().toText()
+        val box = column()
+        box.addView(label("Huella (compárala en persona o por otro canal):"))
+        box.addView(label(m.myFingerprint, 15f))
+        box.addView(label("Tarjeta — pásasela a tu contacto; él debe pasarte la suya:"))
+        box.addView(label(text, 11f))
+        AlertDialog.Builder(this).setTitle("Mi tarjeta").setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Mostrar QR") { _, _ -> showMyQr() }
+            .setNeutralButton("Compartir") { _, _ -> share(text) }
+            .setNegativeButton("Copiar") { _, _ -> copyToClipboard("tarjeta", text) }.show()
+    }
+
+    private fun showMyQr() {
+        val m = messenger ?: return
+        val side = resources.displayMetrics.widthPixels - 48 * resources.displayMetrics.density.toInt()
+        val image = ImageView(this).apply {
+            setImageBitmap(QrImage.render(m.myCard().toQrText(), side))
+            setBackgroundColor(Color.WHITE)
+            adjustViewBounds = true
+            setPadding(8, 8, 8, 8)
+        }
+        val box = column()
+        box.addView(image)
+        box.addView(label("Tu contacto debe abrir NEXUS → Añadir → Escanear QR. Sube el brillo y acércalo: es un QR denso porque lleva claves post-cuánticas.", 12f))
+        AlertDialog.Builder(this).setTitle("Mi QR").setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Cerrar", null).show()
+    }
+
+    private fun addContact() {
+        val m = messenger ?: return
+        val pasted = clipboardText().trim()
+        val field = input("O pega aquí la tarjeta (nexus1:…)", pasted.takeIf { it.startsWith("nexus1:", true) } ?: "", 4)
+        AlertDialog.Builder(this).setTitle("Añadir contacto").setView(field)
+            .setPositiveButton("Añadir") { _, _ -> addFromText(field.text.toString()) }
+            .setNeutralButton("Escanear QR") { _, _ ->
+                IntentIntegrator(this)
+                    .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
+                    .setPrompt("Apunta al QR de tu contacto")
+                    .setBeepEnabled(false)
+                    .setOrientationLocked(false)
+                    .initiateScan()
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun addFromText(text: String) {
+        val m = messenger ?: return
+        try {
+            val c = m.addContact(text)
+            AlertDialog.Builder(this).setTitle("Añadido: ${c.alias}")
+                .setMessage("Compara su huella con la que ve en su móvil:\n\n${m.contactFingerprint(c.id)}\n\nPara que él también te añada, enséñale tu QR.")
+                .setPositiveButton("Mostrar mi QR") { _, _ -> showMyQr() }
+                .setNegativeButton("Luego", null).show()
+        } catch (e: Exception) {
+            toast("Tarjeta no válida: ${e.message}")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val text = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)?.contents ?: return
+        addFromText(text)
+    }
+
+    private fun newGroup() {
+        val m = messenger ?: return
+        val contacts = m.contacts()
+        if (contacts.isEmpty()) { toast("Añade contactos primero"); return }
+        val name = input("Nombre del grupo")
+        val picked = BooleanArray(contacts.size)
+        val box = column()
+        box.addView(name)
+        AlertDialog.Builder(this).setTitle("Nuevo grupo").setView(box)
+            .setMultiChoiceItems(contacts.map { it.alias }.toTypedArray(), picked) { _, i, checked -> picked[i] = checked }
+            .setPositiveButton("Crear") { _, _ ->
+                val ids = contacts.filterIndexed { i, _ -> picked[i] }.map { it.id }
+                if (ids.isEmpty()) toast("Elige al menos un miembro")
+                else try { m.createGroup(name.text.toString(), ids) } catch (e: Exception) { toast("Error: ${e.message}") }
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+}

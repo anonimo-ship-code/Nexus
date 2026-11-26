@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">NEXUS</string>
+    <string name="title">NEXUS</string>
+    <string name="subtitle">Mensajería P2P privada — Fase 2</string>
+    <string name="security_label">Estado de seguridad</string>
+    <string name="transport_label">Transporte</string>
+    <string name="recovery_label">Recuperación</string>
+    <string name="crypto_ready">Primitivas Kalyna-512/512-GCM y ML-KEM-1024 integradas. La mensajería se habilitará al completar el protocolo de sesión.</string>
+    <string name="crypto_not_ready">Mensajería desactivada: %1$s</string>
+    <string name="transport_state">Sin red ni permisos solicitados. La selección de transporte se habilitará tras validar el protocolo.</string>
+    <string name="recovery_state">La recuperación requerirá frase, contraseña y el umbral disponible de fragmentos cifrados.</string>
+</resources>
+

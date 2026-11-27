@@ -78,3 +78,8 @@ Protocolo: [docs/session-protocol.md](docs/session-protocol.md). Fase 1: [arquit
 - Los prekeys rotan cada 7 días y se conservan 3 generaciones; no hay ratchet con DH nuevo por mensaje.
 - El anti-replay de iniciaciones no se persiste entre reinicios y el Vault no detecta que lo sustituyan por una copia antigua.
 - Faltan vectores de prueba oficiales DSTU 7624 y una auditoría externa: **no uses esto para proteger nada crítico todavía**.
+
+## Si algo falla
+
+- **«Red no disponible … EPERM»:** Android bloquea la red a la app. En el móvil: Ajustes → Apps → NEXUS → permisos / uso de datos, y permite Wi-Fi y datos móviles (en Xiaomi/HyperOS también «Restringir uso de datos» y «Ahorro de batería: sin restricciones»).
+- **La app se cierra:** al volver a abrirla muestra el error con un botón *Copiar*; pégalo tal cual.

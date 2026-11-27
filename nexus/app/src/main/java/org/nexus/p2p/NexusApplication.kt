@@ -64,8 +64,18 @@ class NexusApplication : Application() {
         }
     }
 
+    private val crashFile get() = File(filesDir, "last_crash.txt")
+
+    /** Returns and deletes the stack trace of the last crash, if any. */
+    fun takeLastCrash(): String? = crashFile.takeIf { it.exists() }?.readText()?.also { crashFile.delete() }
+
     override fun onCreate() {
         super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try { crashFile.writeText("${thread.name}\n" + android.util.Log.getStackTraceString(error)) } catch (_: Exception) { }
+            previous?.uncaughtException(thread, error)
+        }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) { started++ }
             override fun onActivityStopped(activity: Activity) { started-- }

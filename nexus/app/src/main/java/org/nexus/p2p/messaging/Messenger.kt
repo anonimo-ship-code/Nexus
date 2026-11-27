@@ -479,7 +479,12 @@ class Messenger(
             if (clock() - prekeys[0].createdAt > 7L * 24 * 3600 * 1000) rotatePrekeysLocked()
             val cutoff = clock() - 14L * 24 * 3600 * 1000
             sessions.entries.filter { it.value.session.createdAtMillis < cutoff }.forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
-            tcp = TcpListener(settings.listenPort, ::handleFrame).also { it.start() }
+            tcp = try {
+                TcpListener(settings.listenPort, ::handleFrame).also { it.start() }
+            } catch (_: java.io.IOException) {
+                // Port busy: fall back to any free port (cards carry the real one)
+                TcpListener(0, ::handleFrame).also { it.start() }
+            }
             running = true
         }
         worker = Thread({

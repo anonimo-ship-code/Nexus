@@ -57,10 +57,14 @@ class MainActivity : Activity(), MessengerListener {
         root.addView(list)
         setContentView(root)
 
+        val m = try { nexus.messenger } catch (e: Exception) {
+            status.text = "No se pudo abrir el almacén cifrado: ${e.message}"
+            return
+        }
+        messenger = m // buttons work even if the network cannot start
+        showLastCrash()
         try {
-            val m = nexus.messenger
             m.start()
-            messenger = m
             if (nexus.backgroundEnabled) NexusService.start(this)
             nexus.applyMeshMode()
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -68,8 +72,17 @@ class MainActivity : Activity(), MessengerListener {
             ) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
             else askMeshIfNeeded()
         } catch (e: Exception) {
-            status.text = "No se pudo iniciar: ${e.message}"
+            status.text = "Red no disponible: ${e.message}. Revisa en Ajustes del sistema → Apps → NEXUS que tiene permiso de datos/Wi-Fi."
         }
+        refresh()
+    }
+
+    private fun showLastCrash() {
+        val text = nexus.takeLastCrash() ?: return
+        AlertDialog.Builder(this).setTitle("La última vez NEXUS se cerró")
+            .setMessage(text.take(1500))
+            .setPositiveButton("Copiar") { _, _ -> copyToClipboard("error", text) }
+            .setNegativeButton("Cerrar", null).show()
     }
 
     override fun onResume() {
@@ -151,7 +164,7 @@ class MainActivity : Activity(), MessengerListener {
             .setPositiveButton("Añadir") { _, _ -> addFromText(field.text.toString()) }
             .setNeutralButton("Escanear QR") { _, _ ->
                 IntentIntegrator(this)
-                    .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                    .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
                     .setPrompt("Apunta al QR de tu contacto")
                     .setBeepEnabled(false)
                     .setOrientationLocked(false)

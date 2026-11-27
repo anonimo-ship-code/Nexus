@@ -164,8 +164,7 @@ class MainActivity : Activity(), MessengerListener {
             .setPositiveButton("Añadir") { _, _ -> addFromText(field.text.toString()) }
             .setNeutralButton("Escanear QR") { _, _ ->
                 IntentIntegrator(this)
-                    .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
-                    .setPrompt("Apunta al QR de tu contacto")
+                    .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
                     .setBeepEnabled(false)
                     .setOrientationLocked(false)
                     .initiateScan()

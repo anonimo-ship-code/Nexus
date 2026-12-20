@@ -162,7 +162,7 @@ class DosPhase2Test {
 
     @Test
     fun vaultBatchCommitsOnce() {
-        val file = File.createTempFile("nexus-vault", ".bin")
+        val file = File.createTempFile("nexus-vault", ".bin").also { it.delete() }
         try {
             val vault = Vault(file, key)
             vault.put("a", byteArrayOf(1))

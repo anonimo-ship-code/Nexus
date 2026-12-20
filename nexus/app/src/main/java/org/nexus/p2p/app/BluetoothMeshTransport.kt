@@ -50,7 +50,12 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
     private var advertiser: BluetoothLeAdvertiser? = null
     private var scanner: BluetoothLeScanner? = null
     private var stateReceiver: BroadcastReceiver? = null
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "nexus-bt").apply { isDaemon = true } }
+    // Bounded: nearby peers must not spawn unbounded threads (slots already cap sessions at 2).
+    private val pool = java.util.concurrent.ThreadPoolExecutor(
+        4, 4, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(8),
+        { r -> Thread(r, "nexus-bt").apply { isDaemon = true } }
+    )
     private val watchdog = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nexus-bt-watchdog").apply { isDaemon = true } }
     private val lastSync = ConcurrentHashMap<String, Long>()
     private val slots = Semaphore(2)

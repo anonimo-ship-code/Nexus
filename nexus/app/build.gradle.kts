@@ -7,6 +7,7 @@ dependencies {
     // Low-level API: used directly, without registering/replacing Android's provider.
     implementation("org.bouncycastle:bcprov-jdk18on:1.86")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (CaptureActivity) + ZXing core (QR encode)
+    implementation("androidx.core:core:1.16.0")
 
     testImplementation("junit:junit:4.13.2")
 }
@@ -46,5 +47,3 @@ android {
         jvmTarget = "17"
     }
 }
-implementation("androidx.core:core:1.16.0")
-implementation("com.journeyapps:zxing-android-embedded:4.3.0")

@@ -128,8 +128,8 @@ class Vault(private val file: File?, masterKey: ByteArray) {
             temp.delete()
             throw CryptoFailure("Could not write the vault.")
         }
-        runCatching {
-            java.io.RandomAccessFile(file.parentFile, "r").use { it.fd.sync() }
+        file.parentFile?.let { parent ->
+            runCatching { java.io.RandomAccessFile(parent, "r").use { it.fd.sync() } }
         }
     }
 }

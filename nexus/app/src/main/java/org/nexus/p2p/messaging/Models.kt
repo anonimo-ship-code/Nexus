@@ -258,6 +258,11 @@ class GroupState(
 ) {
     val idHex: String get() = Wire.hex(id)
 
+    /** Hash of the exact signed state; group texts must carry it (phase 3). */
+    fun stateHash(): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-512")
+            .digest(Wire.ascii("NEXUS/v3/group-state") + toBytes()).copyOf(16)
+
     fun signedBytes(): ByteArray = signedBytes(id, name, epoch, adminKey, members)
 
     fun toBytes(): ByteArray = Wire.concat(

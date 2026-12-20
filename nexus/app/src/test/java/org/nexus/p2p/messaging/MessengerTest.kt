@@ -78,7 +78,7 @@ class MessengerTest {
 
     @Test
     fun relayCarriesMessagesBetweenPeersThatCannotReachEachOther() {
-        val relay = RelayServer(0).also(RelayServer::start)
+        val relay = RelayServer(0, clock = clock).also(RelayServer::start)
         val relayAddress = "127.0.0.1:${relay.boundPort}"
         val alice = messenger("Alice", listOf(relayAddress)); val bob = messenger("Bob", listOf(relayAddress))
         try {
@@ -149,7 +149,7 @@ class MessengerTest {
 
     @Test
     fun groupsDeliverToMembersAndRemovedMembersLoseAccess() {
-        val relay = RelayServer(0).also(RelayServer::start)
+        val relay = RelayServer(0, clock = clock).also(RelayServer::start)
         val r = "127.0.0.1:${relay.boundPort}"
         val admin = messenger("Admin", listOf(r)); val bob = messenger("Bob", listOf(r)); val carol = messenger("Carol", listOf(r))
         val all = listOf(admin, bob, carol)
@@ -180,7 +180,7 @@ class MessengerTest {
 
     @Test
     fun nonAdminCannotChangeMembership() {
-        val relay = RelayServer(0).also(RelayServer::start)
+        val relay = RelayServer(0, clock = clock).also(RelayServer::start)
         val r = "127.0.0.1:${relay.boundPort}"
         val admin = messenger("Admin", listOf(r)); val bob = messenger("Bob", listOf(r))
         try {
@@ -193,7 +193,7 @@ class MessengerTest {
 
     @Test
     fun backupRestoresIdentityContactsAndHistoryOnAFreshDevice() {
-        val relays = (1..3).map { RelayServer(0).also(RelayServer::start) }
+        val relays = (1..3).map { RelayServer(0, clock = clock).also(RelayServer::start) }
         val addresses = relays.map { "127.0.0.1:${it.boundPort}" }
         val alice = messenger("Alice", addresses); val bob = messenger("Bob")
         try {

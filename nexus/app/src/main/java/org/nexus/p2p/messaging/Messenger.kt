@@ -15,6 +15,7 @@ import org.nexus.p2p.session.SessionFailureReason
 import org.nexus.p2p.storage.Vault
 import org.nexus.p2p.transport.Address
 import org.nexus.p2p.transport.RelayClient
+import org.nexus.p2p.transport.TcpAck
 import org.nexus.p2p.transport.TcpClient
 import org.nexus.p2p.transport.TcpListener
 
@@ -54,11 +55,15 @@ class Messenger(
     private class SessionEntry(val contactId: String, val session: Session, var init: ByteArray?)
     private class OutboxItem(
         val contactId: String, val frame: ByteArray, val expiresAt: Long, val sessionHex: String,
-        val isInit: Boolean, val conversationId: String, val chatMessageId: String
+        val isInit: Boolean, val conversationId: String, val chatMessageId: String,
+        /** 1:1 texts stay queued until the E2E receipt; control frames do not. */
+        val awaitReceipt: Boolean = false
     ) {
         @Volatile var meshedAt = 0L
         @Volatile var attempts = 0
         @Volatile var nextTry = 0L
+        /** 0 = queued, 1 = accepted by direct TCP, 2 = stored in relay/mesh. Never "delivered". */
+        @Volatile var transportState = 0
     }
     private class PrekeySet(val createdAt: Long, val prekeys: LocalPrekeys)
     private class GroupRecord(var state: GroupState, var left: Boolean)
@@ -125,10 +130,16 @@ class Messenger(
         vault.get("outbox")?.let { raw ->
             for (entry in Wire.split(raw)) {
                 val f = Wire.split(entry)
-                outbox += OutboxItem(
+                val item = OutboxItem(
                     Wire.string(f[0]), f[1], Wire.toLong(f[2]), Wire.string(f[3]), f[4][0].toInt() == 1,
-                    Wire.string(f[5]), Wire.string(f[6])
+                    Wire.string(f[5]), Wire.string(f[6]),
+                    awaitReceipt = if (f.size > 7) f[7][0].toInt() == 1 else Wire.string(f[5]) == Wire.string(f[0])
                 )
+                if (f.size > 9) {
+                    item.transportState = f[8][0].toInt()
+                    item.attempts = Wire.toInt(f[9])
+                }
+                outbox += item
             }
         }
     }
@@ -153,7 +164,9 @@ class Messenger(
     private fun saveOutbox() = vault.put("outbox", Wire.concat(outbox.map {
         Wire.concat(
             Wire.utf8(it.contactId), it.frame, Wire.longBytes(it.expiresAt), Wire.utf8(it.sessionHex),
-            byteArrayOf(if (it.isInit) 1 else 0), Wire.utf8(it.conversationId), Wire.utf8(it.chatMessageId)
+            byteArrayOf(if (it.isInit) 1 else 0), Wire.utf8(it.conversationId), Wire.utf8(it.chatMessageId),
+            byteArrayOf(if (it.awaitReceipt) 1 else 0), byteArrayOf(it.transportState.toByte()),
+            Wire.intBytes(it.attempts)
         )
     }))
 
@@ -232,19 +245,31 @@ class Messenger(
 
     fun conversation(id: String): List<ChatMessage> = synchronized(lock) { conversations[id]?.toList() ?: emptyList() }
 
-    private fun addMessage(conv: String, msg: ChatMessage) {
+    /** True if the message was new and persisted; false if it was a duplicate. */
+    private fun addMessage(conv: String, msg: ChatMessage): Boolean {
         val list = conversations.getOrPut(conv) { ArrayList() }
-        if (list.any { it.id == msg.id }) return
+        if (list.any { it.id == msg.id }) return false
         list += msg
         while (list.size > 500) list.removeAt(0)
         saveChat(conv)
         listener?.onMessage(conv, msg)
+        return true
+    }
+
+    private fun statusRank(status: MessageStatus): Int = when (status) {
+        MessageStatus.QUEUED -> 0
+        MessageStatus.IN_RELAY -> 1
+        MessageStatus.SENT -> 2
+        MessageStatus.DELIVERED -> 3
+        MessageStatus.READ -> 4
+        MessageStatus.EXPIRED -> 5
+        MessageStatus.RECEIVED -> 0
     }
 
     private fun updateStatus(conv: String, id: String, status: MessageStatus) {
         val msg = conversations[conv]?.firstOrNull { it.id == id } ?: return
-        if (status.ordinal <= msg.status.ordinal && msg.status != MessageStatus.QUEUED) return
         if (msg.status == MessageStatus.EXPIRED) return
+        if (status != MessageStatus.EXPIRED && statusRank(status) <= statusRank(msg.status)) return
         msg.status = status
         saveChat(conv)
         listener?.onMessageUpdated(conv, msg)
@@ -387,7 +412,8 @@ class Messenger(
         saveSession(sessionHex)
         outbox += OutboxItem(
             contact.id, frame, clock() + Session.DEFAULT_TTL_MILLIS, sessionHex, init != null,
-            conversationId, chatMessageId ?: messageId
+            conversationId, chatMessageId ?: messageId,
+            awaitReceipt = conversationId == contact.id && payload.isNotEmpty() && payload[0] == TEXT
         )
         saveOutbox()
         return messageId
@@ -395,35 +421,45 @@ class Messenger(
 
     // -------------------------------------------------------------- receiving
 
-    /** Entry point for every incoming frame (TCP or relay). True = consumed. */
-    fun handleFrame(frame: ByteArray): Boolean = synchronized(lock) {
-        try { process(frame) } catch (_: Exception) { true }
+    /**
+     * Entry point for every incoming frame (TCP or relay).
+     * AcceptedPersisted/Duplicate are the only outcomes a transport may ACK
+     * positively or a relay blob may be deleted for without a second thought;
+     * see the deletion policy in docs/relay-protocol-v2.md.
+     */
+    fun handleFrame(frame: ByteArray): FrameResult = synchronized(lock) {
+        try { process(frame) } catch (_: Exception) { FrameResult.InternalError }
     }
 
-    private fun process(frame: ByteArray): Boolean {
-        if (frame.size < 2) return true
+    private fun process(frame: ByteArray): FrameResult {
+        if (frame.size < 2) return FrameResult.RejectedInvalid
         return when (frame[0]) {
             FRAME_INIT -> {
-                val parts = Wire.split(frame.copyOfRange(1, frame.size))
-                if (parts.size != 2) return true
-                val initiation = Initiation.fromBytes(parts[0])
+                val parts = try { Wire.split(frame.copyOfRange(1, frame.size)) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (parts.size != 2) return FrameResult.RejectedInvalid
+                val initiation = try { Initiation.fromBytes(parts[0]) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
                 val packet = parts[1]
                 val contactId = ContactCard.idOf(initiation.identityKey)
                 if (contactMap[contactId] == null) {
-                    // Anyone can drop frames in our inbox tag; tell the user once per sender, not once per frame.
                     if (notifiedUnknown.size > 100) notifiedUnknown.clear()
                     if (notifiedUnknown.add(contactId)) listener?.onUnknownSender(IdentityVerifier.fingerprint(initiation.identityKey))
-                    return true
+                    return FrameResult.RejectedUnknown
                 }
-                val sid = Session.sessionIdOf(packet) ?: return true
+                val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
                 if (sessions[Wire.hex(sid)] == null) {
-                    if (Math.abs(clock() - initiation.createdAtMillis) > Session.DEFAULT_TTL_MILLIS) return true
+                    if (Math.abs(clock() - initiation.createdAtMillis) > Session.DEFAULT_TTL_MILLIS) {
+                        return FrameResult.RejectedExpired
+                    }
                     var session: Session? = null
                     for (set in prekeys) {
                         try { session = HybridHandshake.accept(set.prekeys, initiation, policy, clock); break }
-                        catch (e: SessionFailure) { if (e.reason != SessionFailureReason.BAD_SIGNATURE) return true }
+                        catch (e: SessionFailure) {
+                            if (e.reason != SessionFailureReason.BAD_SIGNATURE) return FrameResult.RejectedInvalid
+                        }
                     }
-                    if (session == null || !session.sessionId.contentEquals(sid)) return true
+                    if (session == null || !session.sessionId.contentEquals(sid)) return FrameResult.RejectedInvalid
                     val hex = Wire.hex(session.sessionId)
                     sessions[hex] = SessionEntry(contactId, session, null)
                     saveSession(hex)
@@ -431,44 +467,71 @@ class Messenger(
                 openPacket(packet)
             }
             FRAME_DATA -> openPacket(frame.copyOfRange(1, frame.size))
-            else -> true
+            else -> FrameResult.RejectedInvalid
         }
     }
 
-    private fun openPacket(packet: ByteArray): Boolean {
-        val sid = Session.sessionIdOf(packet) ?: return true
+    private fun openPacket(packet: ByteArray): FrameResult {
+        val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
         val hex = Wire.hex(sid)
-        val entry = sessions[hex] ?: return true
-        val opened = try { entry.session.open(packet) } catch (_: SessionFailure) { return true }
+        val entry = sessions[hex] ?: return FrameResult.RejectedUnknown
+        val opened = try { entry.session.open(packet) } catch (e: SessionFailure) {
+            return when (e.reason) {
+                SessionFailureReason.MESSAGE_EXPIRED -> FrameResult.RejectedExpired
+                SessionFailureReason.REPLAY -> {
+                    val contact = contactMap[entry.contactId]
+                    val messageId = Session.messageIdOf(packet)
+                    if (contact != null && conversations[contact.id]?.any { it.id == Wire.hex(messageId) } == true) {
+                        enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(messageId, byteArrayOf(1)), "", null)
+                        poke()
+                    }
+                    FrameResult.Duplicate
+                }
+                else -> FrameResult.RejectedInvalid
+            }
+        }
         if (entry.init != null) entry.init = null
         saveSession(hex)
-        if (opened.plaintext.isEmpty()) return true
+        if (opened.plaintext.isEmpty()) return FrameResult.RejectedInvalid
         val body = opened.plaintext.copyOfRange(1, opened.plaintext.size)
-        val contact = contactMap[entry.contactId] ?: return true
-        when (opened.plaintext[0]) {
+        val contact = contactMap[entry.contactId] ?: return FrameResult.RejectedUnknown
+        return when (opened.plaintext[0]) {
             TEXT -> {
                 val id = Wire.hex(opened.messageId)
-                addMessage(contact.id, ChatMessage(id, false, contact.id, Wire.string(body), clock(), MessageStatus.RECEIVED))
+                val added = addMessage(
+                    contact.id, ChatMessage(id, false, contact.id, Wire.string(body), clock(), MessageStatus.RECEIVED)
+                )
                 enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(opened.messageId, byteArrayOf(1)), "", null)
                 poke()
+                if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
             }
             RECEIPT -> {
-                val f = Wire.split(body)
-                if (f.size == 2 && f[1].size == 1) {
-                    updateStatus(contact.id, Wire.hex(f[0]), if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
-                }
+                val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (f.size != 2 || f[1].size != 1) return FrameResult.RejectedInvalid
+                val receiptId = Wire.hex(f[0])
+                if (outbox.removeAll { it.contactId == contact.id && it.chatMessageId == receiptId }) saveOutbox()
+                updateStatus(contact.id, receiptId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
+                FrameResult.AcceptedPersisted
             }
             GROUP_TEXT -> {
-                val f = Wire.split(body)
-                if (f.size != 3) return true
+                val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (f.size != 3) return FrameResult.RejectedInvalid
                 val groupHex = Wire.hex(f[0])
-                val g = groupMap[groupHex]?.takeIf { !it.left } ?: return true
-                if (g.state.members.none { it.contactId == contact.id }) return true
-                addMessage("g:$groupHex", ChatMessage(Wire.hex(opened.messageId), false, contact.id, Wire.string(f[2]), clock(), MessageStatus.RECEIVED))
+                val g = groupMap[groupHex]?.takeIf { !it.left } ?: return FrameResult.RejectedUnknown
+                if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
+                val added = addMessage(
+                    "g:$groupHex",
+                    ChatMessage(Wire.hex(opened.messageId), false, contact.id, Wire.string(f[2]), clock(), MessageStatus.RECEIVED)
+                )
+                if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
             }
-            GROUP_UPDATE -> handleGroupUpdate(contact.id, GroupState.fromBytes(body))
+            GROUP_UPDATE -> {
+                val state = try { GroupState.fromBytes(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                handleGroupUpdate(contact.id, state)
+                FrameResult.AcceptedPersisted
+            }
+            else -> FrameResult.RejectedInvalid
         }
-        return true
     }
 
     // ------------------------------------------------------------ networking
@@ -503,7 +566,13 @@ class Messenger(
 
     private fun poke() = synchronized(lock) { wake = true; lock.notifyAll() }
 
-    /** One delivery pass over the outbox (also called by the background worker). */
+    private enum class DeliveryOutcome { TCP_ACCEPTED, RELAY_STORED, FAILED }
+
+    /**
+     * One delivery pass over the outbox (also called by the background worker).
+     * A transport ACK or a relay PUT only advances the visible status; 1:1
+     * texts stay queued until the E2E receipt arrives (see openPacket).
+     */
     fun flush() {
         val items = synchronized(lock) {
             val now = clock()
@@ -513,60 +582,118 @@ class Messenger(
             if (expired.isNotEmpty()) saveOutbox()
             outbox.toList()
         }
-        val failedThisPass = HashSet<String>() // one slow connection attempt per contact per pass, not one per queued message
+        val failedThisPass = HashSet<String>()
         for (item in items) {
-            if (clock() < item.nextTry) continue // exponential backoff: do not hammer unreachable peers
+            if (clock() < item.nextTry) continue
             val contact = contact(item.contactId)
-            val ok = contact != null && item.contactId !in failedThisPass && deliver(contact.card, item)
-            if (!ok && contact != null) {
-                failedThisPass += item.contactId
-                item.attempts++
-                item.nextTry = clock() + minOf(3_000L shl minOf(item.attempts, 7), 5 * 60_000L)
-            }
-            // The mesh copy lives at most 24 h: publish again every 12 h while the message is still pending.
-            if (!ok && contact != null && clock() - item.meshedAt >= 12L * 3600 * 1000) {
-                val publish = meshPublisher
-                val tag = outboundTag(contact.card, item)
-                if (publish != null && tag != null && item.frame.size <= 128 * 1024 &&
-                    publish(tag, policy.relayTtlHours * 3600, item.frame)
-                ) {
-                    item.meshedAt = clock()
-                    synchronized(lock) {
-                        if (item.conversationId.isNotEmpty()) updateStatus(item.conversationId, item.chatMessageId, MessageStatus.SENT)
+            if (contact == null) continue
+            var outcome = DeliveryOutcome.FAILED
+            if (item.contactId !in failedThisPass) {
+                outcome = deliver(contact.card, item)
+                if (outcome == DeliveryOutcome.FAILED && clock() - item.meshedAt >= 12L * 3600 * 1000) {
+                    val publish = meshPublisher
+                    val tag = outboundTag(contact.card, item)
+                    if (publish != null && tag != null && item.frame.size <= 128 * 1024 &&
+                        publish(tag, policy.relayTtlHours * 3600, item.frame)
+                    ) {
+                        item.meshedAt = clock()
+                        outcome = DeliveryOutcome.RELAY_STORED
                     }
                 }
             }
-            if (ok || contact == null) synchronized(lock) {
-                if (outbox.remove(item)) {
-                    saveOutbox()
-                    if (ok && item.conversationId.isNotEmpty()) updateStatus(item.conversationId, item.chatMessageId, MessageStatus.SENT)
+            synchronized(lock) {
+                if (item !in outbox) return@synchronized
+                when (outcome) {
+                    DeliveryOutcome.FAILED -> {
+                        failedThisPass += item.contactId
+                        item.attempts++
+                        item.nextTry = clock() + minOf(3_000L shl minOf(item.attempts, 7), 5 * 60_000L)
+                    }
+                    DeliveryOutcome.TCP_ACCEPTED, DeliveryOutcome.RELAY_STORED -> {
+                        item.transportState = if (outcome == DeliveryOutcome.TCP_ACCEPTED) 1 else 2
+                        if (item.conversationId.isNotEmpty()) {
+                            updateStatus(
+                                item.conversationId, item.chatMessageId,
+                                if (outcome == DeliveryOutcome.TCP_ACCEPTED) MessageStatus.SENT else MessageStatus.IN_RELAY
+                            )
+                        }
+                        if (item.awaitReceipt) {
+                            item.attempts++
+                            item.nextTry = clock() + minOf(15L * 60_000 shl minOf(item.attempts - 1, 4), 6L * 3600_000)
+                        } else {
+                            outbox.remove(item)
+                        }
+                    }
                 }
+                saveOutbox()
             }
         }
     }
 
-    private fun deliver(card: ContactCard, item: OutboxItem): Boolean {
-        for (a in card.addressList("tcp")) if (TcpClient.send(a.host, a.port, item.frame, 2500)) return true
-        val tag = outboundTag(card, item) ?: return true
-        for (a in card.addressList("relay")) if (RelayClient.put(a, tag, policy.relayTtlHours * 3600, item.frame)) return true
-        return false
+    private fun deliver(card: ContactCard, item: OutboxItem): DeliveryOutcome {
+        val tag = outboundTag(card, item)
+        if (item.attempts > 0 && tag != null) {
+            for (a in card.addressList("relay")) {
+                if (RelayClient.put(a, tag, policy.relayTtlHours * 3600, item.frame)) return DeliveryOutcome.RELAY_STORED
+            }
+        }
+        for (a in card.addressList("tcp")) {
+            if (TcpClient.send(a.host, a.port, item.frame, 2500) == TcpAck.ACCEPTED) return DeliveryOutcome.TCP_ACCEPTED
+        }
+        if (tag != null) {
+            for (a in card.addressList("relay")) {
+                if (RelayClient.put(a, tag, policy.relayTtlHours * 3600, item.frame)) return DeliveryOutcome.RELAY_STORED
+            }
+        }
+        return DeliveryOutcome.FAILED
     }
 
     private fun outboundTag(card: ContactCard, item: OutboxItem): ByteArray? = synchronized(lock) {
         if (item.isInit) inboxTag(card.identityKey) else sessions[item.sessionHex]?.session?.tagToPeer()
     }
 
-    /** Tags under which frames addressed to us may appear (used by the Bluetooth mesh). */
     fun interestTags(): List<ByteArray> = synchronized(lock) {
         sessions.values.flatMap { it.session.tagsToMe() } + inboxTag(identity.signingPublicKey)
     }
 
-    /** Collects waiting frames from our relays. */
     fun poll() {
-        val (relays, tags) = synchronized(lock) {
-            relayAddresses() to (sessions.values.flatMap { it.session.tagsToMe() } + inboxTag(identity.signingPublicKey))
+        val (relays, mailboxes, owner, signer) = synchronized(lock) {
+            val inbox = inboxTag(identity.signingPublicKey)
+            val boxes = sessions.values.flatMap { it.session.tagsToMe() }.map { it to false } + (inbox to true)
+            PollContext(relayAddresses(), boxes, identity.signingPublicKey, identity::sign)
         }
-        for (relay in relays) for (tag in tags) for (blob in RelayClient.get(relay, tag)) handleFrame(blob)
+        for (relay in relays) for ((tag, inbox) in mailboxes) {
+            val claimExpiry = clock() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
+            if (!RelayClient.claim(relay, tag, inbox, owner, claimExpiry, signer)) continue
+            var cursor = 0L
+            while (true) {
+                val page = RelayClient.fetch2(relay, tag, cursor, FETCH_PAGE_BYTES, clock(), signer) ?: break
+                if (page.blobs.isEmpty()) break
+                val deletable = ArrayList<Long>()
+                for ((seq, blob) in page.blobs) {
+                    when (handleFrame(blob)) {
+                        FrameResult.AcceptedPersisted, FrameResult.Duplicate,
+                        FrameResult.RejectedExpired, FrameResult.RejectedInvalid -> deletable += seq
+                        FrameResult.RejectedUnknown, FrameResult.InternalError -> Unit
+                    }
+                }
+                if (deletable.isNotEmpty()) RelayClient.delete2(relay, tag, deletable, clock(), signer)
+                cursor = page.nextCursor
+                if (!page.hasMore) break
+            }
+        }
+    }
+
+    private class PollContext(
+        val relays: List<Address>,
+        val mailboxes: List<Pair<ByteArray, Boolean>>,
+        val owner: ByteArray,
+        val signer: (ByteArray) -> ByteArray
+    ) {
+        operator fun component1() = relays
+        operator fun component2() = mailboxes
+        operator fun component3() = owner
+        operator fun component4() = signer
     }
 
     private fun inboxTag(identityKey: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-512").run {
@@ -603,5 +730,6 @@ class Messenger(
         const val RECEIPT: Byte = 2
         const val GROUP_TEXT: Byte = 3
         const val GROUP_UPDATE: Byte = 4
+        const val FETCH_PAGE_BYTES = 1024 * 1024
     }
 }

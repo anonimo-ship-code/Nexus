@@ -18,7 +18,7 @@ class SessionTest {
     private fun connect(): Pair2 {
         val aliceId = LocalIdentity.generate()
         val bobId = LocalIdentity.generate()
-        val bobPrekeys = HybridHandshake.createPrekeys(bobId)
+        val bobPrekeys = HybridHandshake.createPrekeys(bobId, clock = clock)
         val (initiation, aliceSession) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
         val bobSession = HybridHandshake.accept(bobPrekeys, initiation, clock = clock)
         return Pair2(aliceSession, bobSession)
@@ -124,12 +124,13 @@ class SessionTest {
     @Test
     fun tamperedInitiationOrBundleIsRejected() {
         val aliceId = LocalIdentity.generate()
-        val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate())
+        val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate(), clock = clock)
         val (initiation, _) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
 
         val badSignature = Initiation(
             initiation.identityKey, initiation.ephemeralX25519, initiation.kemCiphertext,
-            initiation.createdAtMillis, ByteArray(64)
+            initiation.createdAtMillis, ByteArray(64),
+            initiation.bundleGeneration, initiation.bundleId
         )
         expect(SessionFailureReason.BAD_SIGNATURE) { HybridHandshake.accept(bobPrekeys, badSignature, clock = clock) }
 
@@ -144,8 +145,8 @@ class SessionTest {
     @Test
     fun anEavesdropperWithADifferentPrekeyCannotAcceptTheInitiation() {
         val aliceId = LocalIdentity.generate()
-        val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate())
-        val evePrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate())
+        val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate(), clock = clock)
+        val evePrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate(), clock = clock)
         val (initiation, _) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
         expect(SessionFailureReason.BAD_SIGNATURE) { HybridHandshake.accept(evePrekeys, initiation, clock = clock) }
     }

@@ -108,8 +108,10 @@ class ChatActivity : Activity(), MessengerListener {
     }
 
     private fun confirmDelete() {
-        AlertDialog.Builder(this).setTitle("Borrar contacto").setMessage("Se borran sus sesiones y mensajes pendientes.")
-            .setPositiveButton("Borrar") { _, _ -> messenger.deleteContact(conversation); finish() }
+        AlertDialog.Builder(this).setTitle("Borrar contacto")
+            .setMessage("Se borran sus sesiones y mensajes pendientes. ¿Borro también el historial?")
+            .setPositiveButton("Borrar todo") { _, _ -> messenger.deleteContact(conversation, deleteHistory = true); finish() }
+            .setNeutralButton("Conservar historial") { _, _ -> messenger.deleteContact(conversation); finish() }
             .setNegativeButton("Cancelar", null).show()
     }
 

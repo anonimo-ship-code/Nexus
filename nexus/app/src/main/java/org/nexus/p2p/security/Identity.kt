@@ -51,6 +51,11 @@ class LocalIdentity private constructor(
 object IdentityVerifier {
     fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
         if (publicKey.size != 32 || signature.size != 64) return false
+        // Null/weak encodings are never a real identity or signature.
+        if (publicKey.all { it == 0.toByte() }) return false
+        if (signature.copyOfRange(0, 32).all { it == 0.toByte() } ||
+            signature.copyOfRange(32, 64).all { it == 0.toByte() }
+        ) return false
         return try {
             val verifier = Ed25519Signer()
             verifier.init(false, Ed25519PublicKeyParameters(publicKey, 0))

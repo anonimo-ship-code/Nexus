@@ -161,8 +161,13 @@ class MessengerTest {
 
             val group = admin.createGroup("Equipo", listOf(bob.myId, carol.myId))
             pump()
+            // Phase 3: invitation stays pending until accepted, and group
+            // membership does not create a direct contact.
+            assertEquals(emptyList<String>(), bob.groups().map { it.name })
+            assertEquals(listOf("Equipo"), bob.pendingGroups().map { it.name })
+            assertNull(bob.contact(carol.myId))
+            bob.acceptGroup(group); carol.acceptGroup(group)
             assertEquals(listOf("Equipo"), bob.groups().map { it.name })
-            assertNotNull(bob.contact(carol.myId)) // learned from the signed group state
 
             admin.sendGroup(group, "bienvenidos")
             pump()

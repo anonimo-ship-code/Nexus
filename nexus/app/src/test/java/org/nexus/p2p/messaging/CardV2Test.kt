@@ -71,7 +71,7 @@ class CardV2Test {
 
         val carolIdentity = LocalIdentity.generate()
         try {
-            alice.addContact(issued(carolIdentity, expiresAt = now - 1).toText())
+            alice.addContact(issued(carolIdentity, issuedAt = now - 31L * 24 * 3600 * 1000, expiresAt = now - 1).toText())
             fail("expired card must be rejected")
         } catch (_: IllegalArgumentException) { }
     }

@@ -44,7 +44,7 @@ class NexusApplication : Application() {
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("mesh_asked", value).apply() }
 
     /** Mesh store-and-forward node shared by the Bluetooth transport and the messenger. */
-    val mesh: MeshNode by lazy { MeshNode({ messenger.interestTags() }, { messenger.handleFrame(it) }) }
+    val mesh: MeshNode by lazy { MeshNode({ messenger.interestTags() }, { messenger.handleFrame(it).consumed }) }
 
     private var bluetooth: BluetoothMeshTransport? = null
     val bluetoothRunning: Boolean get() = bluetooth?.isRunning == true

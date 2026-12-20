@@ -1,6 +1,7 @@
 package org.nexus.p2p.storage
 
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.Hkdf
@@ -75,11 +76,31 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     @Synchronized fun snapshot(excludePrefixes: List<String> = emptyList()): ByteArray =
         serialize(data.filterKeys { name -> excludePrefixes.none { name.startsWith(it) } })
 
-    /** Merges a snapshot produced by [snapshot] into this vault. */
-    @Synchronized fun restore(snapshot: ByteArray) {
-        load(snapshot)
+    /** Monotonic commit counter stored inside the authenticated content. */
+    @Synchronized fun generation(): Long = data[GEN_KEY]?.let { runCatching { Wire.toLong(it) }.getOrNull() } ?: 0L
+
+    /**
+     * Replaces the whole content with [snapshot] (never merges): entries not
+     * in the snapshot disappear, and [dropPrefixes] entries are removed even
+     * if present. The snapshot is fully parsed before anything changes, so a
+     * corrupt snapshot leaves the vault untouched. One commit at the end.
+     */
+    @Synchronized fun replaceAll(snapshot: ByteArray, dropPrefixes: List<String> = emptyList()) {
+        val fields = Wire.split(snapshot)
+        if (fields.size % 2 != 0) throw CryptoFailure("Vault content is corrupt.")
+        val fresh = LinkedHashMap<String, ByteArray>()
+        for (i in fields.indices step 2) {
+            val name = Wire.string(fields[i])
+            if (dropPrefixes.none { name.startsWith(it) }) fresh[name] = fields[i + 1]
+        }
+        val gen = maxOf(generation(), fresh[GEN_KEY]?.let { runCatching { Wire.toLong(it) }.getOrNull() } ?: 0L)
+        data.clear(); data.putAll(fresh)
+        data[GEN_KEY] = Wire.longBytes(gen + 1)
         commit()
     }
+
+    /** Backwards-compatible alias: restore now replaces instead of merging. */
+    @Synchronized fun restore(snapshot: ByteArray) = replaceAll(snapshot)
 
     private fun serialize(map: Map<String, ByteArray>): ByteArray =
         Wire.concat(map.flatMap { listOf(Wire.utf8(it.key), it.value) })
@@ -94,12 +115,23 @@ class Vault(private val file: File?, masterKey: ByteArray) {
         if (batchDepth > 0) { dirty = true; return }
         dirty = false
         if (file == null) return
+        data[GEN_KEY] = Wire.longBytes(generation() + 1)
         val packet = KalynaGcm.encrypt(key, aad, serialize(data))
         val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeBytes(packet.nonce + packet.ciphertextAndTag)
+        FileOutputStream(temp).use { out ->
+            out.write(packet.nonce + packet.ciphertextAndTag)
+            out.flush(); out.fd.sync()
+        }
+        // rename(2) replaces atomically on Android/Linux; never delete the
+        // valid original first. If the rename fails, the old vault stays.
         if (!temp.renameTo(file)) {
-            file.delete()
-            if (!temp.renameTo(file)) throw CryptoFailure("Could not write the vault.")
+            temp.delete()
+            throw CryptoFailure("Could not write the vault.")
+        }
+        runCatching {
+            java.io.RandomAccessFile(file.parentFile, "r").use { it.fd.sync() }
         }
     }
 }
+
+private const val GEN_KEY = "vaultGen"

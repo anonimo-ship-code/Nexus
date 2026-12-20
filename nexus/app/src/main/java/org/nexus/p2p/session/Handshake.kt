@@ -26,9 +26,14 @@ class PrekeyBundle(
     fun toBytes(): ByteArray = Wire.concat(identityKey, kemPublicKey, x25519PublicKey, signature)
 
     companion object {
+        // ML-KEM-1024 encapsulation key is 1568 bytes; Ed25519/X25519 keys 32, signature 64.
+        const val KEM_PUBLIC_BYTES = 1568
+
         fun fromBytes(data: ByteArray): PrekeyBundle {
-            val f = Wire.split(data)
-            if (f.size != 4) throw SessionFailure(SessionFailureReason.MALFORMED)
+            val f = Wire.split(data, maxFields = 4, maxFieldBytes = KEM_PUBLIC_BYTES)
+            if (f.size != 4 || f[0].size != 32 || f[1].size != KEM_PUBLIC_BYTES ||
+                f[2].size != 32 || f[3].size != 64
+            ) throw SessionFailure(SessionFailureReason.MALFORMED)
             return PrekeyBundle(f[0], f[1], f[2], f[3])
         }
 
@@ -70,8 +75,11 @@ class Initiation(
 
     companion object {
         fun fromBytes(data: ByteArray): Initiation {
-            val f = Wire.split(data)
-            if (f.size != 5 || f[3].size != 8) throw SessionFailure(SessionFailureReason.MALFORMED)
+            // ML-KEM-1024 ciphertext is 1568 bytes; identity/ephemeral 32, signature 64.
+            val f = Wire.split(data, maxFields = 5, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
+            if (f.size != 5 || f[0].size != 32 || f[1].size != 32 ||
+                f[2].size != PrekeyBundle.KEM_PUBLIC_BYTES || f[3].size != 8 || f[4].size != 64
+            ) throw SessionFailure(SessionFailureReason.MALFORMED)
             return Initiation(f[0], f[1], f[2], Wire.toLong(f[3]), f[4])
         }
     }

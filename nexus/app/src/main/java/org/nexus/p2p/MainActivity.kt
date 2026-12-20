@@ -112,6 +112,9 @@ class MainActivity : Activity(), MessengerListener {
     override fun onUnknownSender(fingerprint: String) =
         toast("Mensaje de alguien que no está en tus contactos. Huella: $fingerprint")
 
+    override fun onContactCardChanged(contactId: String, alias: String) =
+        toast("La tarjeta de $alias ha cambiado (alias, rutas o claves). Verificación suspendida: vuelve a comparar su huella.")
+
     private fun refresh() {
         val m = messenger ?: return
         val s = m.settings()
@@ -120,7 +123,7 @@ class MainActivity : Activity(), MessengerListener {
         for (g in m.groups()) items += Row("👥 ${g.name}  (${m.conversation("g:${g.idHex}").size})", "g:${g.idHex}")
         for (c in m.contacts()) {
             val last = m.conversation(c.id).lastOrNull()?.text?.take(40) ?: "sin mensajes"
-            items += Row("${c.alias}${if (c.verified) " ✓" else ""}\n$last", c.id)
+            items += Row("${c.alias}${if (c.verified) " ✓" else ""}${if (c.card.isLegacy) " (tarjeta antigua)" else ""}\n$last", c.id)
         }
         rows = items
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items.map { it.title })
@@ -159,7 +162,7 @@ class MainActivity : Activity(), MessengerListener {
     private fun addContact() {
         val m = messenger ?: return
         val pasted = clipboardText().trim()
-        val field = input("O pega aquí la tarjeta (nexus1:…)", pasted.takeIf { it.startsWith("nexus1:", true) } ?: "", 4)
+        val field = input("O pega aquí la tarjeta (nexus2:…)", pasted.takeIf { it.startsWith("nexus", true) } ?: "", 4)
         AlertDialog.Builder(this).setTitle("Añadir contacto").setView(field)
             .setPositiveButton("Añadir") { _, _ -> addFromText(field.text.toString()) }
             .setNeutralButton("Escanear QR") { _, _ ->
@@ -172,16 +175,20 @@ class MainActivity : Activity(), MessengerListener {
             .setNegativeButton("Cancelar", null).show()
     }
 
-    private fun addFromText(text: String) {
-        val m = messenger ?: return
-        try {
-            val c = m.addContact(text)
+    private fun addFromText(text: String, allowPrivateAddresses: Boolean = 
             AlertDialog.Builder(this).setTitle("Añadido: ${c.alias}")
                 .setMessage("Compara su huella con la que ve en su móvil:\n\n${m.contactFingerprint(c.id)}\n\nPara que él también te añada, enséñale tu QR.")
                 .setPositiveButton("Mostrar mi QR") { _, _ -> showMyQr() }
                 .setNegativeButton("Luego", null).show()
         } catch (e: Exception) {
-            toast("Tarjeta no válida: ${e.message}")
+            val message = e.message ?: ""
+            if (message.startsWith("PRIVATE_ADDRESSES:")) {
+                val addresses = message.removePrefix("PRIVATE_ADDRESSES:")
+                AlertDialog.Builder(this).setTitle("Direcciones locales en la tarjeta")
+                    .setMessage("Esta tarjeta apunta a direcciones de tu red local o del propio móvil:\n\n$addresses\n\nSolo acéptalas si tu contacto está en tu misma red y te la ha pasado él.")
+                    .setPositiveButton("Aceptar") { _, _ -> addFromText(text, allowPrivateAddresses = true) }
+                    .setNegativeButton("Cancelar", null).show()
+            } else toast("Tarjeta no válida: $message")
         }
     }
 

@@ -285,12 +285,14 @@ object HybridHandshake {
         createdAt: Long, policy: MessagePolicy, clock: () -> Long
     ): Session {
         val ikm = kemSecret + dh
-        val material = Hkdf.sha512(ikm, transcript, Wire.ascii("NEXUS/v2/root"), 64 + 64 + Session.ID_BYTES + 32)
+        // Phase 4B: v3 root material also yields the epoch-ratchet root key.
+        val material = Hkdf.sha512(ikm, transcript, Wire.ascii("NEXUS/v3/root"), 64 + 64 + Session.ID_BYTES + 32 + 64)
         ikm.fill(0)
         val chainA = material.copyOfRange(0, 64)
         val chainB = material.copyOfRange(64, 128)
         val sessionId = material.copyOfRange(128, 128 + Session.ID_BYTES)
         val mailboxSecret = material.copyOfRange(128 + Session.ID_BYTES, 128 + Session.ID_BYTES + 32)
+        val rootKey = material.copyOfRange(128 + Session.ID_BYTES + 32, 128 + Session.ID_BYTES + 32 + 64)
         material.fill(0)
         return Session(
             sessionId,
@@ -300,7 +302,8 @@ object HybridHandshake {
             initiator = initiator,
             createdAtMillis = createdAt,
             policy = policy,
-            clock = clock
+            clock = clock,
+            rootKey = rootKey
         )
     }
 }

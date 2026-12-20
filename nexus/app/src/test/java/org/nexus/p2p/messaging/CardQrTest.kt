@@ -28,9 +28,12 @@ class CardQrTest {
 
     @Test
     fun aFullCardFitsInOneQrCodeAndSurvivesTheRoundTrip() {
-        val card = ContactCard(
-            "Alice", HybridHandshake.createPrekeys(LocalIdentity.generate()).bundle,
-            listOf("tcp:192.168.100.200:7777", "tcp:mi.dominio.example.org:7777", "relay:relay.example.org:9000")
+        val identity = LocalIdentity.generate()
+        val card = ContactCard.issue(
+            "Alice", HybridHandshake.createPrekeys(identity).bundle,
+            listOf("tcp:192.168.100.200:7777", "tcp:mi.dominio.example.org:7777", "relay:relay.example.org:9000"),
+            issuedAtMillis = 1_800_000_000_000L, expiresAtMillis = 1_800_000_000_000L + 30L * 24 * 3600 * 1000,
+            generation = 1, sign = identity::sign
         )
         val text = card.toQrText()
         // QR version 40, error correction L holds 4296 alphanumeric characters.

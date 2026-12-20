@@ -87,7 +87,7 @@ class SettingsActivity : Activity() {
                     val result = messenger.createBackup(pw)
                     runOnUiThread {
                         AlertDialog.Builder(this).setTitle("Frase de recuperación")
-                            .setMessage("${result.phrase}\n\nGuárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3). Configura al menos 3 relés para repartirlos.")
+                            .setMessage("${result.phrase}\n\nGuárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3).")
                             .setPositiveButton("La he guardado", null).show()
                     }
                 } catch (e: Exception) { runOnUiThread { toast("Error: ${e.message}") } }
@@ -101,7 +101,7 @@ class SettingsActivity : Activity() {
         val password = input("Contraseña")
         val relays = input("Relés (host:puerto, uno por línea)", messenger.settings().relays.joinToString("\n"), 3)
         box.addView(phrase); box.addView(password); box.addView(relays)
-        ask("Restaurar copia", box, "Restaurar") {
+        ask("Restaurar copia (sustituye la identidad y datos actuales)", box, "Restaurar") {
             toast("Buscando fragmentos…")
             Thread {
                 try {

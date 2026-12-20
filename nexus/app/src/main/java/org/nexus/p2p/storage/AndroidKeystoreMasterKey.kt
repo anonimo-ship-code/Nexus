@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -26,7 +27,12 @@ class AndroidKeystoreMasterKey(context: Context) : MasterKeySource {
         val master = ByteArray(64).also(SecureRandom()::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
-        file.writeBytes(cipher.iv + cipher.doFinal(master))
+        // Atomic durable write: a torn master.key would orphan the vault.
+        val temp = File(file.parentFile, file.name + ".tmp")
+        FileOutputStream(temp).use { out ->
+            out.write(cipher.iv + cipher.doFinal(master)); out.flush(); out.fd.sync()
+        }
+        if (!temp.renameTo(file)) { temp.delete(); throw IllegalStateException("Could not write master key.") }
         return master
     }
 

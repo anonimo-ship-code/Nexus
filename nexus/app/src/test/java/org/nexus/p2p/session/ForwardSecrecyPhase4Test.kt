@@ -42,7 +42,7 @@ class ForwardSecrecyPhase4Test {
         assertTrue(back.isUsableAt(now))
         // Tampering with the expiry breaks the bundle signature.
         val f = Wire.split(prekeys.bundle.toBytes()).toMutableList()
-        f[5] = Wire.longBytes(now + 365 * day)
+        f[5] = Wire.longBytes(now + 13 * day)
         assertTrue(!PrekeyBundle.fromBytes(Wire.concat(f)).isAuthentic())
     }
 
@@ -158,11 +158,11 @@ class ForwardSecrecyPhase4Test {
         val (initiation, alice) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
         val bob = HybridHandshake.accept(bobPrekeys, initiation, clock = clock)
         val packet = alice.seal("tarde".toByteArray())
-        now += 15 * day
-        expect(SessionFailureReason.SESSION_EXPIRED) { bob.open(packet) }
         try {
             alice.seal("x".toByteArray(), ttlMillis = Session.DEFAULT_TTL_MILLIS + 1)
             fail("oversized ttl must be rejected")
         } catch (_: IllegalArgumentException) { }
+        now += 15 * day
+        expect(SessionFailureReason.SESSION_EXPIRED) { bob.open(packet) }
     }
 }

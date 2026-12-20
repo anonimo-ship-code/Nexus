@@ -78,6 +78,7 @@ class ChatActivity : Activity(), MessengerListener {
     private fun mark(s: MessageStatus) = when (s) {
         MessageStatus.QUEUED -> " ⏳"
         MessageStatus.SENT -> " ✓"
+        MessageStatus.IN_RELAY -> " ✓ rele"
         MessageStatus.DELIVERED -> " ✓✓"
         MessageStatus.READ -> " ✓✓ leído"
         MessageStatus.EXPIRED -> " ✗ caducado"

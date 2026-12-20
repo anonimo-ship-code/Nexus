@@ -21,6 +21,8 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     private val key = Hkdf.sha512(masterKey, ByteArray(0), Wire.ascii("NEXUS/v1/vault"), KalynaGcm.KEY_BYTES)
     private val aad = MessageDigest.getInstance("SHA-512").digest(Wire.ascii("NEXUS/v1/vault-aad"))
     private val data = LinkedHashMap<String, ByteArray>()
+    private var batchDepth = 0
+    private var dirty = false
 
     init {
         if (file != null && file.exists()) {
@@ -35,6 +37,23 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     }
 
     @Synchronized fun get(name: String): ByteArray? = data[name]?.copyOf()
+
+    /**
+     * Groups several puts/deletes into one commit: without this, every partial
+     * save (session, chat, outbox...) re-encrypts and rewrites the whole file,
+     * which a chatty peer can turn into battery/storage wear. Nested batches
+     * commit once, at the outermost exit; a failure still commits what was
+     * already applied in memory, matching the previous per-put behaviour.
+     */
+    @Synchronized fun <T> batch(block: () -> T): T {
+        batchDepth++
+        try {
+            return block()
+        } finally {
+            batchDepth--
+            if (batchDepth == 0 && dirty) commit()
+        }
+    }
 
     @Synchronized fun put(name: String, value: ByteArray) {
         data[name] = value.copyOf()
@@ -72,6 +91,8 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     }
 
     private fun commit() {
+        if (batchDepth > 0) { dirty = true; return }
+        dirty = false
         if (file == null) return
         val packet = KalynaGcm.encrypt(key, aad, serialize(data))
         val temp = File(file.parentFile, file.name + ".tmp")

@@ -81,6 +81,9 @@ class Messenger(
     private val groupMap = LinkedHashMap<String, GroupRecord>()
     private val outbox = ArrayList<OutboxItem>()
     private val notifiedUnknown = HashSet<String>()
+    /** contactId -> [windowStart, count] for new-session rate limiting. */
+    private val initAttempts = HashMap<String, LongArray>()
+    private val initGlobal = longArrayOf(0L, 0L)
     private var tcp: TcpListener? = null
     private var worker: Thread? = null
     @Volatile private var running = false
@@ -277,6 +280,7 @@ class Messenger(
                 require(card.issuedAtMillis <= clock() + 24L * 3600 * 1000) { "Contact card is dated in the future." }
             }
         }
+        require(existing != null || contactMap.size < MAX_CONTACTS) { "Too many contacts." }
         val changed = existing != null && card.contentDiffersFrom(existing.card)
         val contact = if (existing != null) {
             existing.card = card; existing.alias = card.alias; existing
@@ -318,7 +322,9 @@ class Messenger(
         val list = conversations.getOrPut(conv) { ArrayList() }
         if (list.any { it.id == msg.id }) return false
         list += msg
-        while (list.size > 500) list.removeAt(0)
+        while (list.size > MAX_CHAT_MESSAGES) list.removeAt(0)
+        var bytes = list.sumOf { it.text.length }
+        while (bytes > MAX_CHAT_BYTES && list.size > 1) bytes -= list.removeAt(0).text.length
         saveChat(conv)
         listener?.onMessage(conv, msg)
         return true
@@ -345,7 +351,8 @@ class Messenger(
 
     /** Queues a text for [contactId]; delivery happens in the background. */
     fun send(contactId: String, text: String): ChatMessage = synchronized(lock) {
-        require(text.isNotEmpty() && text.length <= 16_000) { "Invalid message length." }
+        require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
+        requireOutboxRoom()
         val contact = contactMap[contactId] ?: throw IllegalArgumentException("Unknown contact.")
         val id = enqueue(contact, byteArrayOf(TEXT) + Wire.utf8(text), contactId, null)
         val msg = ChatMessage(id, true, myId, text, clock(), MessageStatus.QUEUED)
@@ -370,6 +377,8 @@ class Messenger(
     fun groups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { !it.left }.map { it.state } }
 
     fun createGroup(name: String, memberContactIds: List<String>): String = synchronized(lock) {
+        require(memberContactIds.distinct().size < GroupState.MAX_MEMBERS) { "Too many group members." }
+        require(groupMap.size < MAX_GROUPS) { "Too many groups." }
         val cards = listOf(myCard()) + memberContactIds.distinct().map { contactMap[it]?.card ?: throw IllegalArgumentException("Unknown contact.") }
         val id = ByteArray(16).also(random::nextBytes)
         val state = signGroup(id, name.trim().ifEmpty { "Grupo" }.take(64), 1, cards)
@@ -400,7 +409,8 @@ class Messenger(
 
     fun sendGroup(groupHex: String, text: String): ChatMessage = synchronized(lock) {
         val g = groupMap[groupHex]?.takeIf { !it.left } ?: throw IllegalArgumentException("Unknown group.")
-        require(text.isNotEmpty() && text.length <= 16_000) { "Invalid message length." }
+        require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
+        requireOutboxRoom()
         val conv = "g:$groupHex"
         val id = Wire.hex(ByteArray(16).also(random::nextBytes))
         val payload = byteArrayOf(GROUP_TEXT) + Wire.concat(g.state.id, Wire.longBytes(g.state.epoch), Wire.utf8(text))
@@ -443,22 +453,41 @@ class Messenger(
         poke()
     }
 
-    private fun handleGroupUpdate(senderId: String, state: GroupState) {
-        if (!IdentityVerifier.verify(state.adminKey, state.signedBytes(), state.signature)) return
-        if (ContactCard.idOf(state.adminKey) != senderId) return
+    /**
+     * [state] arrives with member cards parsed but NOT signature-checked.
+     * Authorisation first (sender is the admin, admin signature, epoch/admin
+     * continuity, group quota); only then are member cards verified, so a
+     * non-admin cannot make us verify up to 64 cards under the global lock.
+     * Returns false when the update is refused.
+     */
+    private fun handleGroupUpdate(senderId: String, state: GroupState): Boolean {
+        if (ContactCard.idOf(state.adminKey) != senderId) return false
+        if (!IdentityVerifier.verify(state.adminKey, state.signedBytes(), state.signature)) return false
         val existing = groupMap[state.idHex]
-        if (existing != null && (!existing.state.adminKey.contentEquals(state.adminKey) || state.epoch <= existing.state.epoch)) return
-        val member = state.members.any { it.contactId == myId }
-        if (!member) {
-            if (existing != null) { existing.state = state; existing.left = true; saveGroup(existing); listener?.onGroupsChanged() }
-            return
+        if (existing != null && (!existing.state.adminKey.contentEquals(state.adminKey) || state.epoch <= existing.state.epoch)) return false
+        if (existing == null && groupMap.size >= MAX_GROUPS) return false
+        val verified = try {
+            state.members.map { ContactCard.fromBytes(it.toBytes()) }
+        } catch (_: Exception) {
+            return false
         }
-        for (card in state.members) if (card.contactId != myId && contactMap[card.contactId] == null) upsertContact(card, viaGroup = true)
-        val record = existing ?: GroupRecord(state, false).also { groupMap[state.idHex] = it }
-        record.state = state
+        val checked = GroupState(state.id, state.name, state.epoch, state.adminKey, verified, state.signature)
+        val member = checked.members.any { it.contactId == myId }
+        if (!member) {
+            if (existing != null) { existing.state = checked; existing.left = true; saveGroup(existing); listener?.onGroupsChanged() }
+            return true
+        }
+        for (card in checked.members) {
+            if (card.contactId != myId && contactMap[card.contactId] == null) {
+                try { upsertContact(card, viaGroup = true) } catch (_: Exception) { return false }
+            }
+        }
+        val record = existing ?: GroupRecord(checked, false).also { groupMap[checked.idHex] = it }
+        record.state = checked
         record.left = false
         saveGroup(record)
         listener?.onGroupsChanged()
+        return true
     }
 
     // --------------------------------------------------- sessions and outbox
@@ -496,7 +525,37 @@ class Messenger(
      * see the deletion policy in docs/relay-protocol-v2.md.
      */
     fun handleFrame(frame: ByteArray): FrameResult = synchronized(lock) {
-        try { process(frame) } catch (_: Exception) { FrameResult.InternalError }
+        if (frame.size > org.nexus.p2p.transport.Frames.MAX_MESSAGE_BYTES) {
+            return@synchronized FrameResult.RejectedInvalid
+        }
+        try { vault.batch { process(frame) } } catch (_: Exception) { FrameResult.InternalError }
+    }
+
+    /** Outbox quota for user-initiated sends; receipts/control are never blocked by it. */
+    private fun requireOutboxRoom() {
+        require(outbox.size < MAX_OUTBOX_ITEMS && outbox.sumOf { it.frame.size } < MAX_OUTBOX_BYTES) {
+            "Outbox is full; wait for delivery or expiry."
+        }
+    }
+
+    /** New-session rate limit per contact and global (fixed hourly window). */
+    private fun allowInitiation(contactId: String): Boolean {
+        val now = clock()
+        if (initAttempts.size > 1024) initAttempts.entries.removeAll { now - it.value[0] > 3600_000 }
+        val entry = initAttempts.getOrPut(contactId) { longArrayOf(now, 0) }
+        if (now - entry[0] > 3600_000) { entry[0] = now; entry[1] = 0 }
+        if (now - initGlobal[0] > 3600_000) { initGlobal[0] = now; initGlobal[1] = 0 }
+        if (entry[1] >= MAX_INIT_PER_CONTACT_HOUR || initGlobal[1] >= MAX_INIT_GLOBAL_HOUR) return false
+        entry[1]++
+        initGlobal[1]++
+        return true
+    }
+
+    /** Drops long-dead sessions so quotas measure live state, also while running. */
+    private fun pruneSessions() {
+        val cutoff = clock() - 14L * 24 * 3600 * 1000
+        sessions.entries.filter { it.value.session.createdAtMillis < cutoff }
+            .forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
     }
 
     private fun process(frame: ByteArray): FrameResult {
@@ -516,10 +575,16 @@ class Messenger(
                     return FrameResult.RejectedUnknown
                 }
                 val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
+                var pending: SessionEntry? = null
                 if (sessions[Wire.hex(sid)] == null) {
                     if (Math.abs(clock() - initiation.createdAtMillis) > Session.DEFAULT_TTL_MILLIS) {
                         return FrameResult.RejectedExpired
                     }
+                    pruneSessions()
+                    if (sessions.size >= MAX_SESSIONS ||
+                        sessions.values.count { it.contactId == contactId } >= MAX_SESSIONS_PER_CONTACT
+                    ) return FrameResult.RejectedInvalid
+                    if (!allowInitiation(contactId)) return FrameResult.RejectedInvalid
                     var session: Session? = null
                     for (set in prekeys) {
                         try { session = HybridHandshake.accept(set.prekeys, initiation, policy, clock); break }
@@ -528,21 +593,21 @@ class Messenger(
                         }
                     }
                     if (session == null || !session.sessionId.contentEquals(sid)) return FrameResult.RejectedInvalid
-                    val hex = Wire.hex(session.sessionId)
-                    sessions[hex] = SessionEntry(contactId, session, null)
-                    saveSession(hex)
+                    // Not persisted yet: openPacket stores it only if the first
+                    // packet authenticates, so junk INITs cannot fill the vault.
+                    pending = SessionEntry(contactId, session, null)
                 }
-                openPacket(packet)
+                openPacket(packet, pending)
             }
             FRAME_DATA -> openPacket(frame.copyOfRange(1, frame.size))
             else -> FrameResult.RejectedInvalid
         }
     }
 
-    private fun openPacket(packet: ByteArray): FrameResult {
+    private fun openPacket(packet: ByteArray, pending: SessionEntry? = null): FrameResult {
         val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
         val hex = Wire.hex(sid)
-        val entry = sessions[hex] ?: return FrameResult.RejectedUnknown
+        val entry = pending ?: sessions[hex] ?: return FrameResult.RejectedUnknown
         val opened = try { entry.session.open(packet) } catch (e: SessionFailure) {
             return when (e.reason) {
                 SessionFailureReason.MESSAGE_EXPIRED -> FrameResult.RejectedExpired
@@ -558,6 +623,7 @@ class Messenger(
                 else -> FrameResult.RejectedInvalid
             }
         }
+        if (pending != null) sessions[hex] = pending // first packet authenticated: now persist
         if (entry.init != null) entry.init = null
         saveSession(hex)
         if (opened.plaintext.isEmpty()) return FrameResult.RejectedInvalid
@@ -565,9 +631,18 @@ class Messenger(
         val contact = contactMap[entry.contactId] ?: return FrameResult.RejectedUnknown
         return when (opened.plaintext[0]) {
             TEXT -> {
+                if (body.size > MAX_TEXT_BYTES) {
+                    if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
+                    return FrameResult.RejectedInvalid
+                }
+                val text = Wire.string(body)
+                if (text.isEmpty() || text.length > MAX_TEXT_CHARS) {
+                    if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
+                    return FrameResult.RejectedInvalid
+                }
                 val id = Wire.hex(opened.messageId)
                 val added = addMessage(
-                    contact.id, ChatMessage(id, false, contact.id, Wire.string(body), clock(), MessageStatus.RECEIVED)
+                    contact.id, ChatMessage(id, false, contact.id, text, clock(), MessageStatus.RECEIVED)
                 )
                 enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(opened.messageId, byteArrayOf(1)), "", null)
                 poke()
@@ -575,7 +650,7 @@ class Messenger(
             }
             RECEIPT -> {
                 val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
-                if (f.size != 2 || f[1].size != 1) return FrameResult.RejectedInvalid
+                if (f.size != 2 || f[0].size != 16 || f[1].size != 1) return FrameResult.RejectedInvalid
                 val receiptId = Wire.hex(f[0])
                 if (outbox.removeAll { it.contactId == contact.id && it.chatMessageId == receiptId }) saveOutbox()
                 updateStatus(contact.id, receiptId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
@@ -583,20 +658,26 @@ class Messenger(
             }
             GROUP_TEXT -> {
                 val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
-                if (f.size != 3) return FrameResult.RejectedInvalid
+                if (f.size != 3 || f[0].size != 16 || f[1].size != 8 || f[2].size > MAX_TEXT_BYTES) {
+                    return FrameResult.RejectedInvalid
+                }
+                val groupText = Wire.string(f[2])
+                if (groupText.isEmpty() || groupText.length > MAX_TEXT_CHARS) return FrameResult.RejectedInvalid
                 val groupHex = Wire.hex(f[0])
                 val g = groupMap[groupHex]?.takeIf { !it.left } ?: return FrameResult.RejectedUnknown
                 if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
                 val added = addMessage(
                     "g:$groupHex",
-                    ChatMessage(Wire.hex(opened.messageId), false, contact.id, Wire.string(f[2]), clock(), MessageStatus.RECEIVED)
+                    ChatMessage(Wire.hex(opened.messageId), false, contact.id, groupText, clock(), MessageStatus.RECEIVED)
                 )
                 if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
             }
             GROUP_UPDATE -> {
-                val state = try { GroupState.fromBytes(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
-                handleGroupUpdate(contact.id, state)
-                FrameResult.AcceptedPersisted
+                if (body.size > MAX_GROUP_UPDATE_BYTES) return FrameResult.RejectedInvalid
+                val state = try { GroupState.fromBytes(body, verifyMembers = false) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (handleGroupUpdate(contact.id, state)) FrameResult.AcceptedPersisted
+                else FrameResult.RejectedInvalid
             }
             else -> FrameResult.RejectedInvalid
         }
@@ -800,5 +881,19 @@ class Messenger(
         const val GROUP_UPDATE: Byte = 4
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
+        // Phase 2 anti-DoS caps (see docs/dos-limits.md).
+        const val MAX_TEXT_CHARS = 16_000
+        const val MAX_TEXT_BYTES = 64 * 1024
+        const val MAX_GROUP_UPDATE_BYTES = 192 * 1024
+        const val MAX_SESSIONS_PER_CONTACT = 8
+        const val MAX_SESSIONS = 256
+        const val MAX_INIT_PER_CONTACT_HOUR = 30
+        const val MAX_INIT_GLOBAL_HOUR = 120
+        const val MAX_CONTACTS = 1024
+        const val MAX_GROUPS = 128
+        const val MAX_CHAT_MESSAGES = 500
+        const val MAX_CHAT_BYTES = 8 * 1024 * 1024
+        const val MAX_OUTBOX_ITEMS = 1024
+        const val MAX_OUTBOX_BYTES = 16 * 1024 * 1024
     }
 }

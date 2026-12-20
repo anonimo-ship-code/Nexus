@@ -663,11 +663,11 @@ class Messenger(
             PollContext(relayAddresses(), boxes, identity.signingPublicKey, identity::sign)
         }
         for (relay in relays) for ((tag, inbox) in mailboxes) {
-            val claimExpiry = clock() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
+            val claimExpiry = System.currentTimeMillis() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
             if (!RelayClient.claim(relay, tag, inbox, owner, claimExpiry, signer)) continue
             var cursor = 0L
             while (true) {
-                val page = RelayClient.fetch2(relay, tag, cursor, FETCH_PAGE_BYTES, clock(), signer) ?: break
+                val page = RelayClient.fetch2(relay, tag, cursor, FETCH_PAGE_BYTES, System.currentTimeMillis(), signer) ?: break
                 if (page.blobs.isEmpty()) break
                 val deletable = ArrayList<Long>()
                 for ((seq, blob) in page.blobs) {
@@ -677,7 +677,7 @@ class Messenger(
                         FrameResult.RejectedUnknown, FrameResult.InternalError -> Unit
                     }
                 }
-                if (deletable.isNotEmpty()) RelayClient.delete2(relay, tag, deletable, clock(), signer)
+                if (deletable.isNotEmpty()) RelayClient.delete2(relay, tag, deletable, System.currentTimeMillis(), signer)
                 cursor = page.nextCursor
                 if (!page.hasMore) break
             }

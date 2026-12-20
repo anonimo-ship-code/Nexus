@@ -2,14 +2,18 @@
 
 Mensajería P2P para Android: libre, sin publicidad, sin telemetría y sin teléfono ni correo. Cifrado de contenido con Kalyna-512/512-GCM, sesiones híbridas ML-KEM-1024 + X25519 firmadas con Ed25519.
 
+> **Estado de seguridad:** Nexus sigue siendo experimental. No lo uses para proteger información crítica hasta cerrar las fases de corrección de seguridad y la validación criptográfica externa.
+
 ## Compilar y probar
 
 Android Studio (o JDK 17+ y Android SDK 35):
 
 ```
-./gradlew testDebugUnitTest   # 47 tests JVM: cripto, sesiones, relé, malla, grupos, copias
+./gradlew testDebugUnitTest   # 53 tests JVM: cripto, sesiones, relé, malla, grupos, copias
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ```
+
+El APK debug es solo para pruebas. Para distribuir Nexus hay que compilar `assembleRelease` con una clave de firma propia guardada fuera del repositorio; GitHub Actions usa los secretos `NEXUS_KEYSTORE_BASE64`, `NEXUS_KEYSTORE_PASSWORD`, `NEXUS_KEY_ALIAS` y `NEXUS_KEY_PASSWORD` cuando están configurados.
 
 Si Gradle no encuentra el SDK, crea `local.properties` con `sdk.dir=<ruta>` (Android Studio lo hace solo).
 

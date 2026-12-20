@@ -71,7 +71,7 @@ class Session internal constructor(
     @Synchronized
     fun seal(plaintext: ByteArray, ttlMillis: Long = DEFAULT_TTL_MILLIS): ByteArray {
         if (needsRekey()) throw SessionFailure(SessionFailureReason.SESSION_EXPIRED)
-        require(ttlMillis > 0) { "ttl must be positive." }
+        require(ttlMillis in 1..DEFAULT_TTL_MILLIS) { "ttl out of range." }
         val now = clock()
         val messageId = ByteArray(ID_BYTES).also(random::nextBytes)
         val header = header(sessionId, messageId, sendCounter, now + ttlMillis)
@@ -102,7 +102,14 @@ class Session internal constructor(
         val counter = buffer.getLong(3 + 2 * ID_BYTES)
         val expiresAt = buffer.getLong(3 + 2 * ID_BYTES + 8)
         if (counter < 0) fail(SessionFailureReason.MALFORMED)
-        if (clock() > expiresAt) fail(SessionFailureReason.MESSAGE_EXPIRED)
+        val now = clock()
+        // Sessions expire on open too, not only on seal: a packet for a
+        // long-dead session must not resurrect it.
+        if (now - createdAtMillis > MAX_SESSION_AGE_MILLIS) fail(SessionFailureReason.SESSION_EXPIRED)
+        if (now > expiresAt) fail(SessionFailureReason.MESSAGE_EXPIRED)
+        // Sender-chosen expiry is bounded: no packet may claim a TTL beyond
+        // the protocol maximum, however it was sealed.
+        if (expiresAt - now > DEFAULT_TTL_MILLIS + MAX_FUTURE_MILLIS) fail(SessionFailureReason.MALFORMED)
 
         val nonce = wire.copyOfRange(HEADER_BYTES, HEADER_BYTES + KalynaGcm.NONCE_BYTES)
         val body = wire.copyOfRange(HEADER_BYTES + KalynaGcm.NONCE_BYTES, wire.size)
@@ -155,6 +162,7 @@ class Session internal constructor(
     fun close() {
         sendKey.fill(0)
         receiveKey.fill(0)
+        mailboxSecret.fill(0)
         skipped.values.forEach { it.fill(0) }
         skipped.clear()
     }
@@ -206,6 +214,9 @@ class Session internal constructor(
         const val HEADER_BYTES = 3 + 2 * ID_BYTES + 16
         const val MAX_SKIP = 64
         const val DEFAULT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
+        /** Hard session lifetime for opening packets (sealing stops at the rekey policy). */
+        const val MAX_SESSION_AGE_MILLIS = 14L * 24 * 60 * 60 * 1000
+        private const val MAX_FUTURE_MILLIS = 5L * 60 * 1000
         private const val DAY_MILLIS = 24L * 60 * 60 * 1000
         private val random = SecureRandom()
 

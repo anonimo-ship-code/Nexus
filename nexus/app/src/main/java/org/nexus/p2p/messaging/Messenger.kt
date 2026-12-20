@@ -70,7 +70,7 @@ class Messenger(
         /** 0 = queued, 1 = accepted by direct TCP, 2 = stored in relay/mesh. Never "delivered". */
         @Volatile var transportState = 0
     }
-    private class PrekeySet(val createdAt: Long, val prekeys: LocalPrekeys)
+    private class PrekeySet(val createdAt: Long, val prekeys: LocalPrekeys, var deleteAfter: Long = 0)
     private class GroupRecord(var state: GroupState, var left: Boolean, var pending: Boolean = false)
 
     private val lock = Object()
@@ -117,15 +117,30 @@ class Messenger(
         vault.get("prekeys")?.let { raw ->
             for (entry in Wire.split(raw)) {
                 val f = Wire.split(entry)
-                prekeys += PrekeySet(Wire.toLong(f[0]), LocalPrekeys.fromBytes(f[1]))
+                val set = PrekeySet(
+                    Wire.toLong(f[0]), LocalPrekeys.fromBytes(f[1]),
+                    if (f.size > 2) Wire.toLong(f[2]) else 0L
+                )
+                // Legacy, expired or grace-expired private prekeys are
+                // deleted on load, never resurrected.
+                val bundle = set.prekeys.bundle
+                if (bundle.isLegacy || bundle.expiresAtMillis <= clock() ||
+                    (set.deleteAfter in 1..clock())
+                ) set.prekeys.clear() else prekeys += set
             }
         }
+        prunePrekeysLocked()
         if (prekeys.isEmpty()) rotatePrekeysLocked()
         for (name in vault.names("contact/")) Contact.fromBytes(vault.get(name)!!).let { contactMap[it.id] = it }
         for (name in vault.names("session/")) {
             val f = Wire.split(vault.get(name)!!)
             val session = Session.restore(f[1], policy, clock)
-            sessions[Wire.hex(session.sessionId)] = SessionEntry(Wire.string(f[0]), session, f[2].takeIf { it.isNotEmpty() })
+            if (clock() - session.createdAtMillis > Session.MAX_SESSION_AGE_MILLIS) {
+                session.close(); vault.delete(name) // dead sessions do not resurrect
+            } else {
+                sessions[Wire.hex(session.sessionId)] =
+                    SessionEntry(Wire.string(f[0]), session, f[2].takeIf { it.isNotEmpty() })
+            }
         }
         for (name in vault.names("chat/")) {
             conversations[name.removePrefix("chat/")] = ArrayList(Wire.split(vault.get(name)!!).map(ChatMessage::fromBytes))
@@ -165,7 +180,7 @@ class Messenger(
         )
     )
 
-    private fun savePrekeys() = vault.put("prekeys", Wire.concat(prekeys.map { Wire.concat(Wire.longBytes(it.createdAt), it.prekeys.toBytes()) }))
+    private fun savePrekeys() = vault.put("prekeys", Wire.concat(prekeys.map { Wire.concat(Wire.longBytes(it.createdAt), it.prekeys.toBytes(), Wire.longBytes(it.deleteAfter)) }))
     private fun saveContact(c: Contact) = vault.put("contact/${c.id}", c.toBytes())
     private fun saveSession(hex: String) = sessions[hex]?.let {
         vault.put("session/$hex", Wire.concat(Wire.utf8(it.contactId), it.session.export(), it.init ?: ByteArray(0)))
@@ -196,13 +211,56 @@ class Messenger(
 
     // ------------------------------------------------------------- identity
 
-    /** Creates new prekeys; the three most recent generations stay valid for incoming sessions. */
+    /** Creates new prekeys with the next monotonic generation. */
     fun rotatePrekeys() = synchronized(lock) { rotatePrekeysLocked() }
 
     private fun rotatePrekeysLocked() {
-        prekeys.add(0, PrekeySet(clock(), HybridHandshake.createPrekeys(identity)))
+        val generation = maxOf(
+            vault.get("prekeyGen")?.let { Wire.toLong(it) } ?: 0L,
+            prekeys.maxOfOrNull { it.prekeys.bundle.generation } ?: 0L
+        ) + 1
+        vault.put("prekeyGen", Wire.longBytes(generation))
+        prekeys.add(0, PrekeySet(clock(), HybridHandshake.createPrekeys(identity, generation, clock)))
+        prunePrekeysLocked()
         while (prekeys.size > 3) prekeys.removeAt(prekeys.size - 1).prekeys.clear()
         savePrekeys()
+    }
+
+    /** Deletes expired or grace-expired private prekeys (forward secrecy). */
+    private fun prunePrekeysLocked() {
+        val now = clock()
+        val dead = prekeys.filter {
+            it.prekeys.bundle.expiresAtMillis <= now || it.deleteAfter in 1..now
+        }
+        if (dead.isEmpty()) return
+        dead.forEach { it.prekeys.clear() }
+        prekeys.removeAll(dead)
+        savePrekeys()
+    }
+
+    /**
+     * A session was accepted against this bundle: schedule its private half
+     * for deletion after the in-flight grace window and, if it was the
+     * current bundle, rotate so future cards carry a fresh one.
+     */
+    private fun markPrekeyUsedLocked(bundleId: ByteArray) {
+        val set = prekeys.firstOrNull { it.prekeys.bundle.bundleId.contentEquals(bundleId) } ?: return
+        if (set.deleteAfter == 0L) set.deleteAfter = clock() + HybridHandshake.BUNDLE_GRACE_MILLIS
+        if (prekeys.firstOrNull() === set) rotatePrekeysLocked() else savePrekeys()
+    }
+
+    private fun initiationSeenKey(initiation: Initiation): String = Wire.hex(
+        java.security.MessageDigest.getInstance("SHA-512").digest(
+            Wire.ascii("NEXUS/v4/init-seen") + initiation.toBytes()
+        ).copyOf(16)
+    )
+
+    private fun pruneInitiationSeenLocked() {
+        val now = clock()
+        for (name in vault.names("initSeen/")) {
+            val expiry = vault.get(name)?.let { runCatching { Wire.toLong(it) }.getOrNull() } ?: 0L
+            if (expiry <= now) vault.delete(name)
+        }
     }
 
     /**
@@ -211,6 +269,10 @@ class Messenger(
      * so re-sharing the same card never looks like a rollback to contacts.
      */
     fun myCard(): ContactCard = synchronized(lock) {
+        prunePrekeysLocked()
+        if (prekeys.isEmpty() || clock() - prekeys[0].createdAt > 7L * 24 * 3600 * 1000) {
+            rotatePrekeysLocked()
+        }
         val port = tcp?.boundPort?.takeIf { it > 0 } ?: settings.listenPort
         val addresses = localHosts().map { "tcp:$it:$port" } +
             settings.extraAddresses.map { "tcp:$it" } +
@@ -234,7 +296,7 @@ class Messenger(
                 }
             }
         }
-        val expiresAt = issuedAt + CARD_LIFETIME_MILLIS
+        val expiresAt = minOf(issuedAt + CARD_LIFETIME_MILLIS, bundle.expiresAtMillis)
         vault.put(
             "cardState",
             Wire.concat(Wire.longBytes(generation), Wire.longBytes(issuedAt), Wire.longBytes(expiresAt), Wire.utf8(contentHash))
@@ -282,6 +344,9 @@ class Messenger(
                 !card.toBytes().contentEquals(existing.card.toBytes())
             ) throw IllegalArgumentException("Same card generation with different content.")
             if (!card.isLegacy) {
+                require(card.bundle.isUsableAt(clock())) {
+                    "Contact card prekeys have expired; ask for a fresh card."
+                }
                 require(card.expiresAtMillis > clock()) { "Contact card has expired; ask for a fresh one." }
                 require(card.issuedAtMillis <= clock() + 24L * 3600 * 1000) { "Contact card is dated in the future." }
             }
@@ -555,6 +620,9 @@ class Messenger(
     /** Seals [payload] for [contact] and queues the resulting frame. Returns the wire message id (hex). */
     private fun enqueue(contact: Contact, payload: ByteArray, conversationId: String, chatMessageId: String?): String {
         val entry = activeSession(contact.id) ?: run {
+            require(contact.card.bundle.isUsableAt(clock())) {
+                "La tarjeta de ${contact.alias} ha caducado; pide una nueva para iniciar sesion."
+            }
             val (initiation, session) = HybridHandshake.initiate(identity, contact.card.bundle, policy, clock)
             SessionEntry(contact.id, session, initiation.toBytes()).also { sessions[Wire.hex(session.sessionId)] = it }
         }
@@ -634,18 +702,25 @@ class Messenger(
                 val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
                 var pending: SessionEntry? = null
                 if (sessions[Wire.hex(sid)] == null) {
-                    if (Math.abs(clock() - initiation.createdAtMillis) > Session.DEFAULT_TTL_MILLIS) {
-                        return FrameResult.RejectedExpired
+                    // Anti-replay: an initiation already accepted once never
+                    // creates a second session, even after deletion/restore.
+                    pruneInitiationSeenLocked()
+                    if (vault.get("initSeen/" + initiationSeenKey(initiation)) != null) {
+                        return FrameResult.Duplicate
                     }
                     pruneSessions()
                     if (sessions.size >= MAX_SESSIONS ||
                         sessions.values.count { it.contactId == contactId } >= MAX_SESSIONS_PER_CONTACT
                     ) return FrameResult.RejectedInvalid
                     if (!allowInitiation(contactId)) return FrameResult.RejectedInvalid
+                    prunePrekeysLocked()
                     var session: Session? = null
                     for (set in prekeys) {
                         try { session = HybridHandshake.accept(set.prekeys, initiation, policy, clock); break }
                         catch (e: SessionFailure) {
+                            if (e.reason == SessionFailureReason.MESSAGE_EXPIRED) {
+                                return FrameResult.RejectedExpired
+                            }
                             if (e.reason != SessionFailureReason.BAD_SIGNATURE) return FrameResult.RejectedInvalid
                         }
                     }
@@ -654,7 +729,20 @@ class Messenger(
                     // packet authenticates, so junk INITs cannot fill the vault.
                     pending = SessionEntry(contactId, session, null)
                 }
-                openPacket(packet, pending)
+                val result = openPacket(packet, pending)
+                if (pending != null) {
+                    if (result == FrameResult.AcceptedPersisted || result == FrameResult.Duplicate) {
+                        vault.put(
+                            "initSeen/" + initiationSeenKey(initiation),
+                            Wire.longBytes(initiation.createdAtMillis + HybridHandshake.MAX_INIT_AGE_MILLIS)
+                        )
+                        markPrekeyUsedLocked(initiation.bundleId)
+                    } else {
+                        sessions.remove(Wire.hex(sid))?.session?.close()
+                        vault.delete("session/" + Wire.hex(sid))
+                    }
+                }
+                result
             }
             FRAME_DATA -> openPacket(frame.copyOfRange(1, frame.size))
             else -> FrameResult.RejectedInvalid
@@ -748,7 +836,11 @@ class Messenger(
     fun start() {
         synchronized(lock) {
             if (running) return
-            if (clock() - prekeys[0].createdAt > 7L * 24 * 3600 * 1000) rotatePrekeysLocked()
+            prunePrekeysLocked()
+            pruneInitiationSeenLocked()
+            if (prekeys.isEmpty() || clock() - prekeys[0].createdAt > 7L * 24 * 3600 * 1000) {
+                rotatePrekeysLocked()
+            }
             val cutoff = clock() - 14L * 24 * 3600 * 1000
             sessions.entries.filter { it.value.session.createdAtMillis < cutoff }.forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
             tcp = try {

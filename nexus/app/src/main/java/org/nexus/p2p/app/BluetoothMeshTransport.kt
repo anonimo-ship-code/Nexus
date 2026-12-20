@@ -153,6 +153,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
     }
 
     private fun connect(device: BluetoothDevice, psm: Int) {
+        if (Build.VERSION.SDK_INT < 29) return
         val now = System.currentTimeMillis()
         val previous = lastSync[device.address]
         if (previous != null && now - previous < RESYNC_MILLIS) return

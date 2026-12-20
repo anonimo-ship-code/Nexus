@@ -6,7 +6,13 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.nexus.p2p.messaging.FrameResult
 import org.nexus.p2p.security.Wire
 
@@ -30,7 +36,15 @@ data class Address(val kind: String, val host: String, val port: Int) {
 
 /** Length-prefixed frames. Everything that travels is already end-to-end encrypted. */
 object Frames {
+    /** Absolute ceiling (relay replies / backup fragments). */
     const val MAX_BYTES = 20 * 1024 * 1024
+
+    /**
+     * Largest legitimate messaging frame: a 64-member group update (each card
+     * carries an ML-KEM-1024 key) or a 16,000-char text, with headroom. Direct
+     * TCP and Messenger.handleFrame refuse anything bigger before parsing.
+     */
+    const val MAX_MESSAGE_BYTES = 256 * 1024
 
     fun write(out: DataOutputStream, data: ByteArray) {
         out.writeInt(data.size)
@@ -54,19 +68,42 @@ object Frames {
  */
 class TcpListener(private val port: Int, private val handler: (ByteArray) -> FrameResult) {
     private var server: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "nexus-tcp").apply { isDaemon = true } }
+
+    // Bounded on purpose: a LAN peer must not be able to spawn unbounded
+    // threads or hold unbounded sockets. Excess connections are refused.
+    private val pool = ThreadPoolExecutor(
+        8, 8, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24),
+        { r -> Thread(r, "nexus-tcp").apply { isDaemon = true } }
+    )
+    private val slots = Semaphore(MAX_CONNECTIONS)
+    private val perIp = ConcurrentHashMap<String, Semaphore>()
     val boundPort: Int get() = server?.localPort ?: 0
 
     @Synchronized fun start() {
         if (server != null) return
         val s = ServerSocket(port)
         server = s
-        pool.execute {
+        Thread({
             while (!s.isClosed) {
                 val socket = try { s.accept() } catch (_: Exception) { break }
-                pool.execute { serve(socket) }
+                val ip = socket.inetAddress?.hostAddress ?: "?"
+                val ipSlots = perIp.getOrPut(ip) { Semaphore(MAX_PER_IP) }
+                val gotSlot = slots.tryAcquire()
+                if (!gotSlot || !ipSlots.tryAcquire()) {
+                    if (gotSlot) slots.release()
+                    try { socket.close() } catch (_: Exception) { }
+                    continue
+                }
+                try {
+                    pool.execute {
+                        try { serve(socket) } finally { slots.release(); ipSlots.release() }
+                    }
+                } catch (_: RejectedExecutionException) {
+                    slots.release(); ipSlots.release()
+                    try { socket.close() } catch (_: Exception) { }
+                }
             }
-        }
+        }, "nexus-tcp-accept").apply { isDaemon = true }.start()
     }
 
     @Synchronized fun stop() {
@@ -77,11 +114,14 @@ class TcpListener(private val port: Int, private val handler: (ByteArray) -> Fra
     private fun serve(socket: Socket) {
         socket.use {
             try {
-                socket.soTimeout = 30_000
+                socket.soTimeout = 15_000
+                val deadline = System.currentTimeMillis() + CONNECTION_MILLIS
                 val input = DataInputStream(socket.getInputStream().buffered())
                 val output = DataOutputStream(socket.getOutputStream().buffered())
-                while (true) {
-                    val frame = Frames.read(input) ?: break
+                var frames = 0
+                while (frames < MAX_FRAMES_PER_CONNECTION && System.currentTimeMillis() < deadline) {
+                    val frame = Frames.read(input, Frames.MAX_MESSAGE_BYTES) ?: break
+                    frames++
                     val result = try { handler(frame) } catch (_: Exception) { FrameResult.InternalError }
                     output.writeByte(if (result.consumed) 1 else 0)
                     output.flush()
@@ -89,6 +129,13 @@ class TcpListener(private val port: Int, private val handler: (ByteArray) -> Fra
             } catch (_: Exception) {
             }
         }
+    }
+
+    companion object {
+        const val MAX_CONNECTIONS = 32
+        const val MAX_PER_IP = 4
+        const val MAX_FRAMES_PER_CONNECTION = 256
+        const val CONNECTION_MILLIS = 60_000L
     }
 }
 
@@ -134,7 +181,7 @@ object RelayClient {
 
     /** Reads without removing (backup fragments on unclaimed tags). */
     fun fetch(a: Address, tag: ByteArray, timeoutMs: Int = 4000): List<ByteArray> {
-        val reply = call(a, byteArrayOf(FETCH) + tag, timeoutMs) ?: return emptyList()
+        val reply = call(a, byteArrayOf(FETCH) + tag, timeoutMs, MAX_REPLY_BYTES) ?: return emptyList()
         if (reply.isEmpty() || reply[0].toInt() != 0) return emptyList()
         return try { Wire.split(reply.copyOfRange(1, reply.size)) } catch (_: Exception) { emptyList() }
     }
@@ -168,10 +215,10 @@ object RelayClient {
         )
         val request = byteArrayOf(FETCH2) + tag + Wire.longBytes(afterSeq) + Wire.intBytes(limitBytes) +
             Wire.longBytes(nowMillis) + nonce + byteArrayOf(relayId.size.toByte()) + relayId + sign(signed)
-        val reply = call(a, request, timeoutMs) ?: return null
+        val reply = call(a, request, timeoutMs, MAX_FETCH_REPLY_BYTES) ?: return null
         if (reply.isEmpty() || reply[0].toInt() != 0) return null
         return try {
-            val f = Wire.split(reply.copyOfRange(1, reply.size))
+            val f = Wire.split(reply.copyOfRange(1, reply.size), maxFields = 1026, maxFieldBytes = MAX_FETCH_REPLY_BYTES)
             if (f.size < 2) return null
             val blobs = f.drop(2).map { entry ->
                 val parts = Wire.split(entry)
@@ -204,12 +251,18 @@ object RelayClient {
         return Wire.toInt(reply.copyOfRange(1, 5))
     }
 
-    private fun call(a: Address, request: ByteArray, timeoutMs: Int): ByteArray? = try {
+    /** Largest reply we accept for small ops and backup FETCH (one 8 MiB blob + framing). */
+    const val MAX_REPLY_BYTES = 9 * 1024 * 1024
+
+    /** FETCH2 pages are capped by the server at 4 MiB; allow framing headroom only. */
+    const val MAX_FETCH_REPLY_BYTES = 4 * 1024 * 1024 + 64 * 1024
+
+    private fun call(a: Address, request: ByteArray, timeoutMs: Int, maxReply: Int = 64 * 1024): ByteArray? = try {
         Socket().use { socket ->
             socket.connect(InetSocketAddress(a.host, a.port), timeoutMs)
             socket.soTimeout = timeoutMs
             Frames.write(DataOutputStream(socket.getOutputStream().buffered()), request)
-            Frames.read(DataInputStream(socket.getInputStream().buffered()))
+            Frames.read(DataInputStream(socket.getInputStream().buffered()), maxReply)
         }
     } catch (_: Exception) {
         null

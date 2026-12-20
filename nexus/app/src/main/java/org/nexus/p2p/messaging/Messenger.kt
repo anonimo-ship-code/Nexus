@@ -3,6 +3,7 @@ package org.nexus.p2p.messaging
 import java.security.SecureRandom
 import org.nexus.p2p.domain.MessagePolicy
 import org.nexus.p2p.recovery.BackupManager
+import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.IdentityVerifier
 import org.nexus.p2p.security.LocalIdentity
 import org.nexus.p2p.security.Wire
@@ -28,6 +29,8 @@ interface MessengerListener {
     fun onUnknownSender(fingerprint: String) {}
     /** A known contact's signed card changed alias/routes/prekeys; verified was suspended. */
     fun onContactCardChanged(contactId: String, alias: String) {}
+    /** A group admin tried to substitute a member identity; the update was blocked. */
+    fun onGroupIdentityAlert(groupName: String, alias: String) {}
 }
 
 class Settings(
@@ -68,7 +71,7 @@ class Messenger(
         @Volatile var transportState = 0
     }
     private class PrekeySet(val createdAt: Long, val prekeys: LocalPrekeys)
-    private class GroupRecord(var state: GroupState, var left: Boolean)
+    private class GroupRecord(var state: GroupState, var left: Boolean, var pending: Boolean = false)
 
     private val lock = Object()
     private val random = SecureRandom()
@@ -130,7 +133,10 @@ class Messenger(
         for (name in vault.names("group/")) {
             val f = Wire.split(vault.get(name)!!)
             val state = GroupState.fromBytes(f[0])
-            groupMap[state.idHex] = GroupRecord(state, f[1][0].toInt() == 1)
+            groupMap[state.idHex] = GroupRecord(
+                state, f[1][0].toInt() == 1,
+                pending = f.size > 2 && f[2][0].toInt() == 1
+            )
         }
         vault.get("outbox")?.let { raw ->
             for (entry in Wire.split(raw)) {
@@ -165,7 +171,7 @@ class Messenger(
         vault.put("session/$hex", Wire.concat(Wire.utf8(it.contactId), it.session.export(), it.init ?: ByteArray(0)))
     }
     private fun saveChat(conv: String) = vault.put("chat/$conv", Wire.concat((conversations[conv] ?: arrayListOf()).map { it.toBytes() }))
-    private fun saveGroup(g: GroupRecord) = vault.put("group/${g.state.idHex}", Wire.concat(g.state.toBytes(), byteArrayOf(if (g.left) 1 else 0)))
+    private fun saveGroup(g: GroupRecord) = vault.put("group/${g.state.idHex}", Wire.concat(g.state.toBytes(), byteArrayOf(if (g.left) 1 else 0), byteArrayOf(if (g.pending) 1 else 0)))
     private fun saveOutbox() = vault.put("outbox", Wire.concat(outbox.map {
         Wire.concat(
             Wire.utf8(it.contactId), it.frame, Wire.longBytes(it.expiresAt), Wire.utf8(it.sessionHex),
@@ -305,11 +311,16 @@ class Messenger(
         contactMap[id]?.let { it.verified = verified; saveContact(it); listener?.onContactsChanged() }
     }
 
-    fun deleteContact(id: String) = synchronized(lock) {
+    fun deleteContact(id: String, deleteHistory: Boolean = false) = synchronized(lock) {
         contactMap.remove(id)
         vault.delete("contact/$id")
         sessions.entries.filter { it.value.contactId == id }.forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
         outbox.removeAll { it.contactId == id }; saveOutbox()
+        if (deleteHistory) {
+            conversations.remove(id)
+            vault.delete("chat/$id")
+        }
+        // cardGen/<id> is kept on purpose: re-adding an old card must not roll back.
         listener?.onContactsChanged()
     }
 
@@ -374,7 +385,21 @@ class Messenger(
 
     // ---------------------------------------------------------------- groups
 
-    fun groups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { !it.left }.map { it.state } }
+    fun groups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { !it.left && !it.pending }.map { it.state } }
+
+    /** Invitations (or re-entries) waiting for explicit acceptance. */
+    fun pendingGroups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { it.pending && !it.left }.map { it.state } }
+
+    fun acceptGroup(groupHex: String) = synchronized(lock) {
+        groupMap[groupHex]?.let { it.pending = false; it.left = false; saveGroup(it); listener?.onGroupsChanged() }
+    }
+
+    fun declineGroup(groupHex: String) = synchronized(lock) {
+        groupMap.remove(groupHex)
+        vault.delete("group/$groupHex")
+        conversations.remove("g:$groupHex"); vault.delete("chat/g:$groupHex")
+        listener?.onGroupsChanged()
+    }
 
     fun createGroup(name: String, memberContactIds: List<String>): String = synchronized(lock) {
         require(memberContactIds.distinct().size < GroupState.MAX_MEMBERS) { "Too many group members." }
@@ -408,15 +433,17 @@ class Messenger(
     }
 
     fun sendGroup(groupHex: String, text: String): ChatMessage = synchronized(lock) {
-        val g = groupMap[groupHex]?.takeIf { !it.left } ?: throw IllegalArgumentException("Unknown group.")
+        val g = groupMap[groupHex]?.takeIf { !it.left && !it.pending } ?: throw IllegalArgumentException("Unknown group.")
         require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
         requireOutboxRoom()
         val conv = "g:$groupHex"
         val id = Wire.hex(ByteArray(16).also(random::nextBytes))
-        val payload = byteArrayOf(GROUP_TEXT) + Wire.concat(g.state.id, Wire.longBytes(g.state.epoch), Wire.utf8(text))
+        val payload = byteArrayOf(GROUP_TEXT) + Wire.concat(
+            g.state.id, Wire.longBytes(g.state.epoch), g.state.stateHash(), Wire.utf8(text)
+        )
         for (card in g.state.members) {
             if (card.contactId == myId) continue
-            enqueue(contactMap[card.contactId] ?: continue, payload, conv, id)
+            enqueue(contactFor(card.contactId) ?: continue, payload, conv, id)
         }
         val msg = ChatMessage(id, true, myId, text, clock(), MessageStatus.QUEUED)
         addMessage(conv, msg)
@@ -447,10 +474,27 @@ class Messenger(
     private fun broadcast(state: GroupState) {
         for (card in state.members) {
             if (card.contactId == myId) continue
-            val contact = contactMap[card.contactId] ?: upsertContact(card, viaGroup = true)
+            // No auto-contacts: group members are reached via their card only.
+            val contact = contactMap[card.contactId] ?: Contact(card.contactId, card.alias, card, false, true)
             enqueue(contact, byteArrayOf(GROUP_UPDATE) + state.toBytes(), "", null)
         }
         poke()
+    }
+
+    /**
+     * Direct contact if present; otherwise an ephemeral, unpersisted contact
+     * from an accepted group's member card. Group membership never creates a
+     * trusted direct contact by itself.
+     */
+    private fun contactFor(contactId: String): Contact? {
+        contactMap[contactId]?.let { return it }
+        for (record in groupMap.values) {
+            if (record.left || record.pending) continue
+            record.state.members.firstOrNull { it.contactId == contactId }?.let {
+                return Contact(it.contactId, it.alias, it, false, true)
+            }
+        }
+        return null
     }
 
     /**
@@ -472,19 +516,32 @@ class Messenger(
             return false
         }
         val checked = GroupState(state.id, state.name, state.epoch, state.adminKey, verified, state.signature)
-        val member = checked.members.any { it.contactId == myId }
-        if (!member) {
-            if (existing != null) { existing.state = checked; existing.left = true; saveGroup(existing); listener?.onGroupsChanged() }
-            return true
-        }
+        // Identity substitution: same alias as a known member/contact, new key.
+        val knownAliases = HashMap<String, String>()
+        existing?.state?.members?.forEach { knownAliases[it.alias.lowercase()] = it.contactId }
+        contactMap.values.forEach { knownAliases[it.alias.lowercase()] = it.id }
         for (card in checked.members) {
-            if (card.contactId != myId && contactMap[card.contactId] == null) {
-                try { upsertContact(card, viaGroup = true) } catch (_: Exception) { return false }
+            val knownId = knownAliases[card.alias.lowercase()]
+            if (knownId != null && knownId != card.contactId && card.contactId != myId) {
+                listener?.onGroupIdentityAlert(checked.name, card.alias)
+                return false
             }
         }
+        val member = checked.members.any { it.contactId == myId }
+        if (!member) {
+            if (existing != null) {
+                existing.state = checked; existing.left = true; existing.pending = false
+                saveGroup(existing); listener?.onGroupsChanged()
+            }
+            return true
+        }
+        // New group or re-entry after leaving/expulsion: pending until the
+        // user accepts. Updates to an already accepted group apply directly.
+        val needsConsent = existing == null || existing.left || existing.pending
         val record = existing ?: GroupRecord(checked, false).also { groupMap[checked.idHex] = it }
         record.state = checked
         record.left = false
+        record.pending = needsConsent
         saveGroup(record)
         listener?.onGroupsChanged()
         return true
@@ -628,7 +685,7 @@ class Messenger(
         saveSession(hex)
         if (opened.plaintext.isEmpty()) return FrameResult.RejectedInvalid
         val body = opened.plaintext.copyOfRange(1, opened.plaintext.size)
-        val contact = contactMap[entry.contactId] ?: return FrameResult.RejectedUnknown
+        val contact = contactFor(entry.contactId) ?: return FrameResult.RejectedUnknown
         return when (opened.plaintext[0]) {
             TEXT -> {
                 if (body.size > MAX_TEXT_BYTES) {
@@ -658,13 +715,16 @@ class Messenger(
             }
             GROUP_TEXT -> {
                 val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
-                if (f.size != 3 || f[0].size != 16 || f[1].size != 8 || f[2].size > MAX_TEXT_BYTES) {
+                if (f.size != 4 || f[0].size != 16 || f[1].size != 8 || f[2].size != 16 || f[3].size > MAX_TEXT_BYTES) {
                     return FrameResult.RejectedInvalid
                 }
-                val groupText = Wire.string(f[2])
+                val groupText = Wire.string(f[3])
                 if (groupText.isEmpty() || groupText.length > MAX_TEXT_CHARS) return FrameResult.RejectedInvalid
                 val groupHex = Wire.hex(f[0])
-                val g = groupMap[groupHex]?.takeIf { !it.left } ?: return FrameResult.RejectedUnknown
+                val g = groupMap[groupHex]?.takeIf { !it.left && !it.pending } ?: return FrameResult.RejectedUnknown
+                if (Wire.toLong(f[1]) != g.state.epoch || !f[2].contentEquals(g.state.stateHash())) {
+                    return FrameResult.RejectedInvalid // old epoch / different member set
+                }
                 if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
                 val added = addMessage(
                     "g:$groupHex",
@@ -856,11 +916,16 @@ class Messenger(
     /** Encrypts the identity, contacts, groups and history, splits them k-of-n and stores them on our relays. */
     fun createBackup(password: String, params: BackupManager.Params = BackupManager.Params()): BackupResult {
         val (snapshot, relays) = synchronized(lock) {
-            vault.snapshot(listOf("session/", "outbox")) to relayAddresses()
+            vault.snapshot(listOf("session/", "outbox", "prekeys")) to relayAddresses()
         }
+        val distinct = relays.distinctBy { "${it.host}:${it.port}" }
+        require(distinct.size >= 3) { "Configura al menos 3 relés distintos para la copia." }
         val phrase = BackupManager.generatePhrase()
         val shares = BackupManager.createShares(snapshot, phrase, password, params)
-        return BackupResult(phrase, shares.size, BackupManager.distribute(shares, phrase, relays))
+        val stored = BackupManager.distribute(shares, phrase, distinct)
+        // Never present the phrase as a created backup unless k fragments landed.
+        if (stored < params.k) throw CryptoFailure("Solo se guardaron $stored de ${params.k} fragmentos necesarios; copia no creada.")
+        return BackupResult(phrase, shares.size, stored)
     }
 
     /** Restores a backup into this vault. [relays] are "host:port". Sessions are re-established on first message. */
@@ -868,8 +933,40 @@ class Messenger(
         val addresses = relays.mapNotNull { Address.parse("relay:$it") }
         val shares = BackupManager.collect(phrase, addresses)
         val snapshot = BackupManager.recover(shares, phrase, password)
-        synchronized(lock) { vault.restore(snapshot) }
+        validateSnapshot(snapshot)
+        synchronized(lock) {
+            // Replace, never merge: previous identity/contacts/sessions/outbox
+            // disappear. Prekeys are dropped so loadAll rotates fresh ones.
+            vault.batch {
+                vault.replaceAll(snapshot, dropPrefixes = listOf("session/", "outbox", "prekeys"))
+            }
+        }
         reload()
+    }
+
+    /** Parses every entry a restore would load, before touching current state. */
+    private fun validateSnapshot(snapshot: ByteArray) {
+        val fields = Wire.split(snapshot)
+        if (fields.size % 2 != 0) throw CryptoFailure("Backup content is corrupt.")
+        var hasIdentity = false
+        for (i in fields.indices step 2) {
+            val name = Wire.string(fields[i]); val value = fields[i + 1]
+            when {
+                name == "identity" -> {
+                    val f = Wire.split(value)
+                    if (f.size != 2) throw CryptoFailure("Backup content is corrupt.")
+                    LocalIdentity.restore(f[0], f[1]); hasIdentity = true
+                }
+                name.startsWith("contact/") -> Contact.fromBytes(value)
+                name.startsWith("group/") -> {
+                    val f = Wire.split(value)
+                    if (f.size !in 2..3) throw CryptoFailure("Backup content is corrupt.")
+                    GroupState.fromBytes(f[0])
+                }
+                name.startsWith("chat/") -> Wire.split(value).forEach { ChatMessage.fromBytes(it) }
+            }
+        }
+        if (!hasIdentity) throw CryptoFailure("Backup has no identity.")
     }
 
     companion object {

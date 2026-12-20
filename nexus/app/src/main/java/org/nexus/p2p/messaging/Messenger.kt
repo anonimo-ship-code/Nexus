@@ -26,6 +26,8 @@ interface MessengerListener {
     fun onContactsChanged() {}
     fun onGroupsChanged() {}
     fun onUnknownSender(fingerprint: String) {}
+    /** A known contact's signed card changed alias/routes/prekeys; verified was suspended. */
+    fun onContactCardChanged(contactId: String, alias: String) {}
 }
 
 class Settings(
@@ -194,12 +196,41 @@ class Messenger(
         savePrekeys()
     }
 
+    /**
+     * My signed v2 card. The generation is persistent and only moves when the
+     * card content (alias, prekeys, addresses) changes or the card expires,
+     * so re-sharing the same card never looks like a rollback to contacts.
+     */
     fun myCard(): ContactCard = synchronized(lock) {
         val port = tcp?.boundPort?.takeIf { it > 0 } ?: settings.listenPort
         val addresses = localHosts().map { "tcp:$it:$port" } +
             settings.extraAddresses.map { "tcp:$it" } +
             settings.relays.map { "relay:$it" }
-        ContactCard(settings.alias, prekeys[0].prekeys.bundle, addresses)
+        val bundle = prekeys[0].prekeys.bundle
+        val contentHash = Wire.hex(
+            java.security.MessageDigest.getInstance("SHA-512").digest(
+                Wire.concat(Wire.utf8(settings.alias), bundle.toBytes(), Wire.concat(addresses.map(Wire::utf8)))
+            )
+        )
+        val now = clock()
+        var generation = 1L
+        var issuedAt = now
+        vault.get("cardState")?.let { raw ->
+            val f = Wire.split(raw)
+            if (f.size == 4) {
+                generation = Wire.toLong(f[0]) + 1
+                if (Wire.string(f[3]) == contentHash && Wire.toLong(f[2]) > now) {
+                    generation = Wire.toLong(f[0])
+                    issuedAt = Wire.toLong(f[1])
+                }
+            }
+        }
+        val expiresAt = issuedAt + CARD_LIFETIME_MILLIS
+        vault.put(
+            "cardState",
+            Wire.concat(Wire.longBytes(generation), Wire.longBytes(issuedAt), Wire.longBytes(expiresAt), Wire.utf8(contentHash))
+        )
+        ContactCard.issue(settings.alias, bundle, addresses, issuedAt, expiresAt, generation, identity::sign)
     }
 
     // ------------------------------------------------------------- contacts
@@ -211,19 +242,56 @@ class Messenger(
         contactMap[id]?.let { IdentityVerifier.fingerprint(it.card.identityKey) }
     }
 
-    fun addContact(cardText: String): Contact = synchronized(lock) {
+    /**
+     * Imports a contact card (QR or pasted text).
+     * With [allowPrivateAddresses] false, a card pointing at loopback/private
+     * addresses is refused with a "PRIVATE_ADDRESSES:..." error so the UI can
+     * ask the user first: a card must never make the phone probe the LAN or
+     * itself without explicit confirmation.
+     */
+    fun addContact(cardText: String, allowPrivateAddresses: Boolean = true): Contact = synchronized(lock) {
         val card = ContactCard.fromAnyText(cardText)
         require(card.contactId != myId) { "That is your own card." }
+        if (!allowPrivateAddresses && card.privateAddresses.isNotEmpty()) {
+            throw IllegalArgumentException("PRIVATE_ADDRESSES:" + card.privateAddresses.joinToString(","))
+        }
         upsertContact(card, viaGroup = false)
     }
 
+    private fun highestGenerationSeen(contactId: String): Long =
+        vault.get("cardGen/$contactId")?.let { Wire.toLong(it) } ?: 0L
+
     private fun upsertContact(card: ContactCard, viaGroup: Boolean): Contact {
         val existing = contactMap[card.contactId]
+        if (!viaGroup) {
+            // Direct import is strict; group-carried cards only ever create
+            // absent contacts (see handleGroupUpdate/broadcast), never replace.
+            val highest = maxOf(existing?.card?.generation ?: 0L, highestGenerationSeen(card.contactId))
+            require(!(card.isLegacy && highest > 0)) { "Legacy card cannot replace a signed v2 card." }
+            require(card.generation >= highest) { "Card generation is older than the one already known." }
+            if (existing != null && card.generation == highest && card.generation > 0 &&
+                !card.toBytes().contentEquals(existing.card.toBytes())
+            ) throw IllegalArgumentException("Same card generation with different content.")
+            if (!card.isLegacy) {
+                require(card.expiresAtMillis > clock()) { "Contact card has expired; ask for a fresh one." }
+                require(card.issuedAtMillis <= clock() + 24L * 3600 * 1000) { "Contact card is dated in the future." }
+            }
+        }
+        val changed = existing != null && card.contentDiffersFrom(existing.card)
         val contact = if (existing != null) {
             existing.card = card; existing.alias = card.alias; existing
         } else Contact(card.contactId, card.alias, card, false, viaGroup)
+        if (changed && contact.verified) {
+            // Same identity, new alias/routes/prekeys: do not keep the check
+            // mark until the user re-confirms the fingerprint.
+            contact.verified = false
+            listener?.onContactCardChanged(contact.id, contact.alias)
+        }
         contactMap[contact.id] = contact
         saveContact(contact)
+        if (card.generation > highestGenerationSeen(card.contactId)) {
+            vault.put("cardGen/${card.contactId}", Wire.longBytes(card.generation))
+        }
         outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 } // new addresses: retry now
         listener?.onContactsChanged()
         return contact
@@ -731,5 +799,6 @@ class Messenger(
         const val GROUP_TEXT: Byte = 3
         const val GROUP_UPDATE: Byte = 4
         const val FETCH_PAGE_BYTES = 1024 * 1024
+        const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
     }
 }

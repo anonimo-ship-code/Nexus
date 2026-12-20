@@ -170,14 +170,25 @@ class Session internal constructor(
 
     companion object {
         fun restore(data: ByteArray, policy: MessagePolicy, clock: () -> Long): Session {
-            val f = Wire.split(data)
-            if (f.size != 9) throw SessionFailure(SessionFailureReason.MALFORMED)
-            val session = Session(f[0], f[1], f[2], f[3], f[4][0].toInt() == 1, Wire.toLong(f[5]), policy, clock)
-            session.sendCounter = Wire.toLong(f[6])
-            session.receiveNext = Wire.toLong(f[7])
+            val f = Wire.split(data, maxFields = 9, maxFieldBytes = 72 * MAX_SKIP)
+            if (f.size != 9 || f[0].size != ID_BYTES || f[1].size != 64 || f[2].size != 64 ||
+                f[3].size != 32 || f[4].size != 1 || f[5].size != 8 || f[6].size != 8 || f[7].size != 8 ||
+                f[8].size % 72 != 0 || f[8].size / 72 > MAX_SKIP
+            ) throw SessionFailure(SessionFailureReason.MALFORMED)
+            val createdAt = Wire.toLong(f[5])
+            val sendCounter = Wire.toLong(f[6])
+            val receiveNext = Wire.toLong(f[7])
+            if (createdAt <= 0 || sendCounter < 0 || receiveNext < 0) {
+                throw SessionFailure(SessionFailureReason.MALFORMED)
+            }
+            val session = Session(f[0], f[1], f[2], f[3], f[4][0].toInt() == 1, createdAt, policy, clock)
+            session.sendCounter = sendCounter
+            session.receiveNext = receiveNext
             var pos = 0
             while (pos + 72 <= f[8].size) {
-                session.skipped[Wire.toLong(f[8].copyOfRange(pos, pos + 8))] = f[8].copyOfRange(pos + 8, pos + 72)
+                val counter = Wire.toLong(f[8].copyOfRange(pos, pos + 8))
+                if (counter < 0 || counter >= receiveNext) throw SessionFailure(SessionFailureReason.MALFORMED)
+                session.skipped[counter] = f[8].copyOfRange(pos + 8, pos + 72)
                 pos += 72
             }
             return session

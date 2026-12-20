@@ -67,7 +67,24 @@ class Contact(val id: String, var alias: String, var card: ContactCard, var veri
     }
 }
 
-enum class MessageStatus { QUEUED, SENT, DELIVERED, READ, EXPIRED, RECEIVED }
+// IN_RELAY is appended last so stored ordinals of the older states do not shift.
+enum class MessageStatus { QUEUED, SENT, DELIVERED, READ, EXPIRED, RECEIVED, IN_RELAY }
+
+/**
+ * Explicit outcome of processing an incoming frame (phase 1C).
+ * Only [AcceptedPersisted] and [Duplicate] may be ACKed positively over TCP
+ * or deleted from a relay without further thought.
+ */
+enum class FrameResult {
+    AcceptedPersisted,
+    Duplicate,
+    RejectedUnknown,
+    RejectedInvalid,
+    RejectedExpired,
+    InternalError;
+
+    val consumed: Boolean get() = this == AcceptedPersisted || this == Duplicate
+}
 
 class ChatMessage(
     val id: String,

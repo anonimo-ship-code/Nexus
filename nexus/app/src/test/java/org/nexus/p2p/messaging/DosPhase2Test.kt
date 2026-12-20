@@ -35,7 +35,7 @@ class DosPhase2Test {
     private fun peer(alias: String): Pair<LocalIdentity, ContactCard> {
         val identity = LocalIdentity.generate()
         val card = ContactCard.issue(
-            alias, HybridHandshake.createPrekeys(identity).bundle,
+            alias, HybridHandshake.createPrekeys(identity, clock = clock).bundle,
             listOf("relay:relay.example.org:9000"), now, now + 30L * 24 * 3600 * 1000, 1, identity::sign
         )
         return identity to card

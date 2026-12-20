@@ -200,7 +200,11 @@ object HybridHandshake {
         val encapsulation = MlKem1024.encapsulate(remote.kemPublicKey)
         val dh = ByteArray(32)
         try {
-            ephemeral.generateSecret(X25519PublicKeyParameters(remote.x25519PublicKey, 0), dh, 0)
+            try {
+                ephemeral.generateSecret(X25519PublicKeyParameters(remote.x25519PublicKey, 0), dh, 0)
+            } catch (error: Exception) {
+                throw SessionFailure(SessionFailureReason.MALFORMED, error)
+            }
             if (dh.all { it == 0.toByte() }) throw SessionFailure(SessionFailureReason.MALFORMED)
             val transcript = transcript(remote, identity.signingPublicKey, ephemeralPublic, encapsulation.ciphertext, now)
             val signature = identity.sign(initiationSigned(transcript))

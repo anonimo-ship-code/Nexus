@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val nexusReleaseStoreFile = System.getenv("NEXUS_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val nexusReleaseStorePassword = System.getenv("NEXUS_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val nexusReleaseKeyAlias = System.getenv("NEXUS_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val nexusReleaseKeyPassword = System.getenv("NEXUS_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val nexusReleaseSigningConfigured =
+    nexusReleaseStoreFile != null &&
+    nexusReleaseStorePassword != null &&
+    nexusReleaseKeyAlias != null &&
+    nexusReleaseKeyPassword != null
+
 dependencies {
     // Low-level API: used directly, without registering/replacing Android's provider.
     implementation("org.bouncycastle:bcprov-jdk18on:1.86")
@@ -28,13 +38,28 @@ android {
         applicationId = "org.nexus.p2p"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0-phase2"
+        versionCode = 2
+        versionName = "0.2.1-phase0"
+    }
+
+    signingConfigs {
+        if (nexusReleaseSigningConfigured) {
+            create("release") {
+                storeFile = file(nexusReleaseStoreFile!!)
+                storePassword = nexusReleaseStorePassword
+                keyAlias = nexusReleaseKeyAlias
+                keyPassword = nexusReleaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = false
+            if (nexusReleaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

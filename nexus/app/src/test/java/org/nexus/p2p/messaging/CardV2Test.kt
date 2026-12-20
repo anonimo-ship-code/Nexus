@@ -27,7 +27,7 @@ class CardV2Test {
         addresses: List<String> = listOf("relay:relay.example.org:9000"),
         generation: Long = 1, issuedAt: Long = now, expiresAt: Long = now + 30L * 24 * 3600 * 1000
     ): ContactCard = ContactCard.issue(
-        alias, HybridHandshake.createPrekeys(identity).bundle, addresses,
+        alias, HybridHandshake.createPrekeys(identity, clock = clock).bundle, addresses,
         issuedAt, expiresAt, generation, identity::sign
     )
 

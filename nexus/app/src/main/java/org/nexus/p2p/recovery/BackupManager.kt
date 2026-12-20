@@ -51,11 +51,18 @@ object BackupManager {
         val salt = ByteArray(32).also(random::nextBytes)
         val key = deriveKey(phrase, password, salt, params.scryptN)
         try {
+            // KalynaGcm frames plaintext (4-byte length + padding to 64-byte
+            // blocks) and adds a 64-byte nonce and 64-byte tag, so the blob
+            // is larger than snapshot.size + 128. The AAD length must be the
+            // exact blob size that recover() reads back from the fragment.
+            val framedSize = ((snapshot.size + 4 + 63) / 64) * 64
+            val blobLength = KalynaGcm.NONCE_BYTES + framedSize + KalynaGcm.TAG_BITS / 8
+            require(blobLength <= MAX_BLOB_BYTES) { "Snapshot too large to back up." }
             val packet = KalynaGcm.encrypt(
-                // blob = nonce(64) + ciphertext + tag(64)
-                key, aad(id, salt, params.k, params.n, snapshot.size + 128, params.scryptN), snapshot
+                key, aad(id, salt, params.k, params.n, blobLength, params.scryptN), snapshot
             )
             val blob = packet.nonce + packet.ciphertextAndTag
+            check(blob.size == blobLength) { "Unexpected backup blob size." }
             return ErasureCoding.encode(blob, params.k, params.n).mapIndexed { index, data ->
                 Wire.concat(
                     Wire.ascii("NXB2"), id, byteArrayOf(params.k.toByte(), params.n.toByte(), index.toByte()),

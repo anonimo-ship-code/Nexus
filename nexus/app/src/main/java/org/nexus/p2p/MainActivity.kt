@@ -52,7 +52,18 @@ class MainActivity : Activity(), MessengerListener {
 
         list = ListView(this)
         list.setOnItemClickListener { _, _, position, _ ->
-            startActivity(Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, rows[position].conversation))
+            val conv = rows[position].conversation
+            if (conv.startsWith("p:")) {
+                val hex = conv.removePrefix("p:")
+                val group = messenger?.pendingGroups()?.firstOrNull { it.idHex == hex }
+                AlertDialog.Builder(this).setTitle("Invitación a ${group?.name ?: "grupo"}")
+                    .setMessage("Te han añadido a este grupo. No verás ni enviarás mensajes hasta aceptarlo.")
+                    .setPositiveButton("Aceptar") { _, _ -> messenger?.acceptGroup(hex); refresh() }
+                    .setNegativeButton("Rechazar") { _, _ -> messenger?.declineGroup(hex); refresh() }
+                    .setNeutralButton("Ahora no", null).show()
+            } else {
+                startActivity(Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, conv))
+            }
         }
         root.addView(list)
         setContentView(root)
@@ -115,11 +126,15 @@ class MainActivity : Activity(), MessengerListener {
     override fun onContactCardChanged(contactId: String, alias: String) =
         toast("La tarjeta de $alias ha cambiado (alias, rutas o claves). Verificación suspendida: vuelve a comparar su huella.")
 
+    override fun onGroupIdentityAlert(groupName: String, alias: String) =
+        toast("⚠ En el grupo $groupName intentaron sustituir la identidad de $alias. Actualización bloqueada.")
+
     private fun refresh() {
         val m = messenger ?: return
         val s = m.settings()
         status.text = "Tú: ${s.alias}   ·   huella ${m.myFingerprint.take(17)}…"
         val items = ArrayList<Row>()
+        for (g in m.pendingGroups()) items += Row("⏳ Invitación: ${g.name} (toca para aceptar o rechazar)", "p:${g.idHex}")
         for (g in m.groups()) items += Row("👥 ${g.name}  (${m.conversation("g:${g.idHex}").size})", "g:${g.idHex}")
         for (c in m.contacts()) {
             val last = m.conversation(c.id).lastOrNull()?.text?.take(40) ?: "sin mensajes"

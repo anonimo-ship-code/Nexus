@@ -617,16 +617,34 @@ class Messenger(
     private fun activeSession(contactId: String): SessionEntry? =
         sessions.values.filter { it.contactId == contactId && !it.session.needsRekey() }.maxByOrNull { it.session.createdAtMillis }
 
+    /** Epoch of the active session with [contactId], for diagnostics/tests. */
+    fun sessionEpoch(contactId: String): Long? = synchronized(lock) {
+        activeSession(contactId)?.session?.epoch
+    }
+
     /** Seals [payload] for [contact] and queues the resulting frame. Returns the wire message id (hex). */
-    private fun enqueue(contact: Contact, payload: ByteArray, conversationId: String, chatMessageId: String?): String {
-        val entry = activeSession(contact.id) ?: run {
+    private fun enqueue(
+        contact: Contact, payload: ByteArray, conversationId: String, chatMessageId: String?,
+        entryOverride: SessionEntry? = null, sealWithPending: Boolean = false
+    ): String {
+        val entry = entryOverride ?: activeSession(contact.id) ?: run {
             require(contact.card.bundle.isUsableAt(clock())) {
                 "La tarjeta de ${contact.alias} ha caducado; pide una nueva para iniciar sesion."
             }
             val (initiation, session) = HybridHandshake.initiate(identity, contact.card.bundle, policy, clock)
             SessionEntry(contact.id, session, initiation.toBytes()).also { sessions[Wire.hex(session.sessionId)] = it }
         }
-        val wire = entry.session.seal(payload)
+// Epoch ratchet trigger: offer fresh ephemeral keys before sealing
+        // user payloads when due. The offer itself is sealed on the current
+        // chain and queued first; the text follows on the same chain.
+        if (entry.init == null && !sealWithPending && payload.isNotEmpty() &&
+            (payload[0] == TEXT || payload[0] == GROUP_TEXT) && entry.session.rekeyDue()
+        ) {
+            entry.session.makeRekeyOffer()?.let { offer ->
+                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null, entryOverride = entry)
+            }
+        }
+        val wire = if (sealWithPending) entry.session.sealPending(payload) else entry.session.seal(payload)
         val messageId = Wire.hex(Session.messageIdOf(wire))
         val sessionHex = Wire.hex(entry.session.sessionId)
         val init = entry.init
@@ -737,6 +755,15 @@ class Messenger(
                             Wire.longBytes(initiation.createdAtMillis + HybridHandshake.MAX_INIT_AGE_MILLIS)
                         )
                         markPrekeyUsedLocked(initiation.bundleId)
+                        // Responder ephemeral contribution: offer a fresh
+                        // epoch right away so the root stops depending only
+                        // on the initiator and the (short-lived) bundle.
+                        val contact = contactMap[contactId]
+                        if (contact != null) {
+                            pending.session.makeRekeyOffer(force = true)?.let { offer ->
+                                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null, entryOverride = pending)
+                            }
+                        }
                     } else {
                         sessions.remove(Wire.hex(sid))?.session?.close()
                         vault.delete("session/" + Wire.hex(sid))
@@ -826,6 +853,38 @@ class Messenger(
                     catch (_: Exception) { return FrameResult.RejectedInvalid }
                 if (handleGroupUpdate(contact.id, state)) FrameResult.AcceptedPersisted
                 else FrameResult.RejectedInvalid
+            }
+            REKEY_OFFER -> {
+                val accept = entry.session.handleRekeyOffer(body)
+                saveSession(hex)
+                if (accept != null) {
+                    enqueue(contact, byteArrayOf(REKEY_ACCEPT) + accept, "", null, entryOverride = entry)
+                    poke()
+                }
+                FrameResult.AcceptedPersisted
+            }
+            REKEY_ACCEPT -> {
+                val confirm = entry.session.handleRekeyAccept(body)
+                saveSession(hex)
+                if (confirm != null) {
+                    enqueue(
+                        contact, byteArrayOf(REKEY_CONFIRM) + confirm, "", null,
+                        entryOverride = entry, sealWithPending = true
+                    )
+                    poke()
+                }
+                FrameResult.AcceptedPersisted
+            }
+            REKEY_CONFIRM -> {
+                // open() already switched epochs if this packet authenticated
+                // under the pending chain; the MAC binds it to the transcript.
+                val ack = entry.session.verifyRekeyConfirm(body)
+                saveSession(hex)
+                if (ack != null) {
+                    enqueue(contact, byteArrayOf(REKEY_CONFIRM) + ack, "", null, entryOverride = entry)
+                    poke()
+                }
+                FrameResult.AcceptedPersisted
             }
             else -> FrameResult.RejectedInvalid
         }
@@ -1067,7 +1126,10 @@ class Messenger(
         const val TEXT: Byte = 1
         const val RECEIPT: Byte = 2
         const val GROUP_TEXT: Byte = 3
-        const val GROUP_UPDATE: Byte = 4
+const val GROUP_UPDATE: Byte = 4
+        const val REKEY_OFFER: Byte = 5
+        const val REKEY_ACCEPT: Byte = 6
+        const val REKEY_CONFIRM: Byte = 7
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
         // Phase 2 anti-DoS caps (see docs/dos-limits.md).

@@ -128,15 +128,15 @@ class MeshNodeTest {
         val alice = messenger("Alice"); val bob = messenger("Bob")
         alice.addContact(bob.myCard().toText()); bob.addContact(alice.myCard().toText())
 
-        val aliceMesh = MeshNode({ alice.interestTags() }, { alice.handleFrame(it) }, clock)
-        val bobMesh = MeshNode({ bob.interestTags() }, { bob.handleFrame(it) }, clock)
+        val aliceMesh = MeshNode({ alice.interestTags() }, { alice.handleFrame(it).consumed }, clock)
+        val bobMesh = MeshNode({ bob.interestTags() }, { bob.handleFrame(it).consumed }, clock)
         val relay = phone(relay = true)
         alice.meshPublisher = aliceMesh::publish
         bob.meshPublisher = bobMesh::publish
 
         val sent = alice.send(bob.myId, "sin internet")
         alice.flush()
-        assertEquals(MessageStatus.SENT, alice.conversation(bob.myId).single().status)
+        assertEquals(MessageStatus.IN_RELAY, alice.conversation(bob.myId).single().status)
 
         meet(aliceMesh, relay.node) // alice walks past the relay phone
         meet(relay.node, bobMesh)   // the relay phone later walks past bob

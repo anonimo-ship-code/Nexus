@@ -46,4 +46,5 @@ android {
         jvmTarget = "17"
     }
 }
-
+implementation("androidx.core:core:1.16.0")
+implementation("com.journeyapps:zxing-android-embedded:4.3.0")

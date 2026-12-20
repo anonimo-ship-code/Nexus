@@ -102,8 +102,15 @@ class ContactCard(
             return Wire.hex(digest.digest(identityKey).copyOf(16))
         }
 
-        fun fromBytes(data: ByteArray): ContactCard {
-            val f = Wire.split(data)
+        fun fromBytes(data: ByteArray): ContactCard = fromBytes(data, verify = true)
+
+        /**
+         * With [verify] false the card is only parsed (sizes/addresses still
+         * checked); signatures are NOT checked. Group updates use this so the
+         * admin can be authorised before paying for member-card verification.
+         */
+        internal fun fromBytes(data: ByteArray, verify: Boolean): ContactCard {
+            val f = Wire.split(data, maxFields = 8, maxFieldBytes = 8192)
             // v2 starts with a 1-byte version field; v1 starts with the alias (never a single 0x02 field
             // followed by 7 more fields, because v1 has exactly 3 fields).
             if (f.size == 8 && f[0].size == 1 && f[0][0].toInt() == 2) {
@@ -117,20 +124,25 @@ class ContactCard(
                     card.expiresAtMillis - card.issuedAtMillis > MAX_LIFETIME_MILLIS
                 ) throw CryptoFailure("Malformed contact card dates.")
                 validateAddresses(card.addresses)
-                if (!card.bundle.isAuthentic()) throw CryptoFailure("Contact card signature is invalid.")
-                val signed = signedBytes(
-                    card.alias, card.bundle, card.addresses,
-                    card.issuedAtMillis, card.expiresAtMillis, card.generation
-                )
-                if (!IdentityVerifier.verify(card.identityKey, signed, card.signature)) {
-                    throw CryptoFailure("Contact card signature is invalid.")
+                if (verify) {
+                    if (!card.bundle.isAuthentic()) throw CryptoFailure("Contact card signature is invalid.")
+                    val signed = signedBytes(
+                        card.alias, card.bundle, card.addresses,
+                        card.issuedAtMillis, card.expiresAtMillis, card.generation
+                    )
+                    if (!IdentityVerifier.verify(card.identityKey, signed, card.signature)) {
+                        throw CryptoFailure("Contact card signature is invalid.")
+                    }
                 }
                 return card
             }
             if (f.size != 3) throw CryptoFailure("Malformed contact card.")
-            val card = ContactCard(Wire.string(f[0]).take(64), PrekeyBundle.fromBytes(f[1]), Wire.split(f[2]).map(Wire::string))
+            val card = ContactCard(
+                Wire.string(f[0]).take(64), PrekeyBundle.fromBytes(f[1]),
+                Wire.split(f[2], maxFields = MAX_ADDRESSES, maxFieldBytes = MAX_ADDRESS_LENGTH).map(Wire::string)
+            )
             validateAddresses(card.addresses)
-            if (!card.bundle.isAuthentic()) throw CryptoFailure("Contact card signature is invalid.")
+            if (verify && !card.bundle.isAuthentic()) throw CryptoFailure("Contact card signature is invalid.")
             return card
         }
 
@@ -259,13 +271,32 @@ class GroupState(
                 Wire.concat(members.map { it.toBytes() })
             )
 
-        fun fromBytes(data: ByteArray): GroupState {
-            val f = Wire.split(data)
-            if (f.size != 6 || f[2].size != 8) throw CryptoFailure("Malformed group state.")
-            return GroupState(
-                f[0], Wire.string(f[1]), Wire.toLong(f[2]), f[3],
-                Wire.split(f[4]).map(ContactCard::fromBytes), f[5]
-            )
+        const val MAX_MEMBERS = 64
+        const val MAX_NAME_CHARS = 64
+
+        fun fromBytes(data: ByteArray): GroupState = fromBytes(data, verifyMembers = true)
+
+        /**
+         * With [verifyMembers] false, member cards are parsed but their
+         * signatures are not checked yet; the caller must authorise the admin
+         * first and then verify every card (see Messenger.handleGroupUpdate).
+         */
+        internal fun fromBytes(data: ByteArray, verifyMembers: Boolean): GroupState {
+            val f = Wire.split(data, maxFields = 6, maxFieldBytes = 192 * 1024)
+            if (f.size != 6 || f[0].size != 16 || f[2].size != 8 || f[3].size != 32 || f[5].size != 64) {
+                throw CryptoFailure("Malformed group state.")
+            }
+            val name = Wire.string(f[1])
+            if (name.length > MAX_NAME_CHARS) throw CryptoFailure("Malformed group state.")
+            val memberFields = Wire.split(f[4], maxFields = MAX_MEMBERS, maxFieldBytes = 8192)
+            if (memberFields.isEmpty() || memberFields.size > MAX_MEMBERS) {
+                throw CryptoFailure("Malformed group state.")
+            }
+            val members = memberFields.map { ContactCard.fromBytes(it, verify = verifyMembers) }
+            if (members.map { it.contactId }.distinct().size != members.size) {
+                throw CryptoFailure("Malformed group state.")
+            }
+            return GroupState(f[0], name, Wire.toLong(f[2]), f[3], members, f[5])
         }
     }
 }

@@ -6,7 +6,12 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.nexus.p2p.security.IdentityVerifier
 import org.nexus.p2p.security.Wire
 import org.nexus.p2p.transport.Frames
@@ -38,7 +43,12 @@ class RelayServer(
     private val maxTotalBytes: Long = 256L * 1024 * 1024,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Public "host:port" of this relay; when set, signed requests must name it. */
-    private val relayId: String = ""
+    private val relayId: String = "",
+    /** Anti-DoS caps (phase 2): distinct mailbox tags, claims and per-IP request rate. */
+    private val maxTags: Int = 4096,
+    private val maxClaims: Int = 8192,
+    private val maxRequestsPerMinutePerIp: Int = 600,
+    private val maxPutsPerMinutePerIp: Int = 300
 ) {
     private class Blob(val seq: Long, val expiresAt: Long, val data: ByteArray, val file: File?)
     private class Claim(val owner: ByteArray, val expiresAt: Long, val inbox: Boolean)
@@ -49,7 +59,15 @@ class RelayServer(
     private var totalBytes = 0L
     private var sequence = 0L
     private var server: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "nexus-relay").apply { isDaemon = true } }
+
+    // Bounded on purpose: no unbounded threads/sockets, whatever connects.
+    private val pool = ThreadPoolExecutor(
+        16, 16, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(48),
+        { r -> Thread(r, "nexus-relay").apply { isDaemon = true } }
+    )
+    private val slots = Semaphore(MAX_CONNECTIONS)
+    private val perIp = ConcurrentHashMap<String, Semaphore>()
+    private val rate = ConcurrentHashMap<String, LongArray>() // ip -> [windowStart, requests, puts]
     val boundPort: Int get() = server?.localPort ?: 0
 
     @Synchronized fun start() {
@@ -57,12 +75,27 @@ class RelayServer(
         dir?.let { loadFromDisk(it) }
         val s = ServerSocket(port)
         server = s
-        pool.execute {
+        Thread({
             while (!s.isClosed) {
                 val socket = try { s.accept() } catch (_: Exception) { break }
-                pool.execute { serve(socket) }
+                val ip = socket.inetAddress?.hostAddress ?: "?"
+                val ipSlots = perIp.getOrPut(ip) { Semaphore(MAX_PER_IP) }
+                val gotSlot = slots.tryAcquire()
+                if (!gotSlot || !ipSlots.tryAcquire()) {
+                    if (gotSlot) slots.release()
+                    try { socket.close() } catch (_: Exception) { }
+                    continue
+                }
+                try {
+                    pool.execute {
+                        try { serve(socket, ip) } finally { slots.release(); ipSlots.release() }
+                    }
+                } catch (_: RejectedExecutionException) {
+                    slots.release(); ipSlots.release()
+                    try { socket.close() } catch (_: Exception) { }
+                }
             }
-        }
+        }, "nexus-relay-accept").apply { isDaemon = true }.start()
     }
 
     @Synchronized fun stop() {
@@ -70,18 +103,38 @@ class RelayServer(
         server = null
     }
 
-    private fun serve(socket: Socket) {
+    private fun serve(socket: Socket, ip: String) {
         socket.use {
             try {
                 socket.soTimeout = 15_000
+                val deadline = System.currentTimeMillis() + CONNECTION_MILLIS
                 val input = DataInputStream(socket.getInputStream().buffered())
                 val output = DataOutputStream(socket.getOutputStream().buffered())
-                while (true) {
+                var frames = 0
+                while (frames < MAX_FRAMES_PER_CONNECTION && System.currentTimeMillis() < deadline) {
                     val request = Frames.read(input, maxBlobBytes + 4096) ?: break
+                    frames++
+                    if (!allowRequest(ip, request.isNotEmpty() && request[0] == RelayClient.PUT)) {
+                        Frames.write(output, byteArrayOf(1))
+                        continue
+                    }
                     Frames.write(output, handle(request))
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /** Fixed-window per-IP rate limit; the map itself is capped and swept. */
+    private fun allowRequest(ip: String, isPut: Boolean): Boolean {
+        val now = clock()
+        if (rate.size > 4096) rate.entries.removeAll { now - it.value[0] > 60_000 }
+        val entry = rate.getOrPut(ip) { longArrayOf(now, 0, 0) }
+        synchronized(entry) {
+            if (now - entry[0] > 60_000) { entry[0] = now; entry[1] = 0; entry[2] = 0 }
+            entry[1]++
+            if (isPut) entry[2]++
+            return entry[1] <= maxRequestsPerMinutePerIp && entry[2] <= maxPutsPerMinutePerIp
         }
     }
 
@@ -111,6 +164,7 @@ class RelayServer(
         val ttl = Wire.toInt(request.copyOfRange(17, 21)).coerceIn(1, maxTtlSeconds)
         val blob = request.copyOfRange(21, request.size)
         if (blob.isEmpty() || blob.size > maxBlobBytes) return byteArrayOf(1)
+        if (!boxes.containsKey(tag) && boxes.size >= maxTags) return byteArrayOf(1)
         val box = boxes.getOrPut(tag) { ArrayList() }
         if (box.size >= maxPerTag || totalBytes + blob.size > maxTotalBytes) return byteArrayOf(1)
         val expiresAt = clock() + ttl * 1000L
@@ -142,6 +196,7 @@ class RelayServer(
         val inbox = kind == 0
         if (inbox && !inboxTag(owner).contentEquals(tagBytes)) return byteArrayOf(1)
         val existing = claims[tag]
+        if (existing == null && claims.size >= maxClaims) return byteArrayOf(1)
         if (existing != null && !existing.owner.contentEquals(owner)) {
             // A verifiable inbox claim beats a squatting session claim; nothing
             // else overrides a live claim by another owner.
@@ -231,6 +286,7 @@ class RelayServer(
         val nonceKey = tag + ":" + Wire.hex(nonce)
         if (usedNonces.containsKey(nonceKey)) return false
         if (!IdentityVerifier.verify(claim.owner, signed, signature)) return false
+        if (usedNonces.size >= MAX_NONCES) return false
         usedNonces[nonceKey] = clock() + NONCE_KEEP_MILLIS
         return true
     }
@@ -287,5 +343,10 @@ class RelayServer(
         const val MAX_SKEW_MILLIS = 5L * 60 * 1000
         const val NONCE_KEEP_MILLIS = 10L * 60 * 1000
         const val MAX_CLAIM_MILLIS = 31L * 24 * 3600 * 1000
+        const val MAX_CONNECTIONS = 64
+        const val MAX_PER_IP = 8
+        const val MAX_FRAMES_PER_CONNECTION = 512
+        const val CONNECTION_MILLIS = 60_000L
+        const val MAX_NONCES = 16_384
     }
 }

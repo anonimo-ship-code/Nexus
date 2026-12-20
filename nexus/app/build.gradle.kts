@@ -15,6 +15,14 @@ dependencies {
 android {
     namespace = "org.nexus.p2p"
     compileSdk = 35
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/9/module-info.class"
+            )
+        }
+    }
 
     defaultConfig {
         applicationId = "org.nexus.p2p"

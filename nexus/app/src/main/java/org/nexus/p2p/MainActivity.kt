@@ -175,7 +175,10 @@ class MainActivity : Activity(), MessengerListener {
             .setNegativeButton("Cancelar", null).show()
     }
 
-    private fun addFromText(text: String, allowPrivateAddresses: Boolean = 
+    private fun addFromText(text: String, allowPrivateAddresses: Boolean = false) {
+        val m = messenger ?: return
+        try {
+            val c = m.addContact(text, allowPrivateAddresses) 
             AlertDialog.Builder(this).setTitle("Añadido: ${c.alias}")
                 .setMessage("Compara su huella con la que ve en su móvil:\n\n${m.contactFingerprint(c.id)}\n\nPara que él también te añada, enséñale tu QR.")
                 .setPositiveButton("Mostrar mi QR") { _, _ -> showMyQr() }

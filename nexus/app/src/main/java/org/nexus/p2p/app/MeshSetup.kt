@@ -1,6 +1,8 @@
 package org.nexus.p2p.app
 
+import android.Manifest
 import android.app.Activity
+import android.os.Build
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -54,7 +56,7 @@ internal object MeshSetup {
         a.nexus.applyMeshMode()
         NexusService.start(a) // restarts the service so it declares the Bluetooth foreground type
         val adapter = (a.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-        if (adapter != null && !adapter.isEnabled) {
+        if (adapter != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || a.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) && !adapter.isEnabled) {
             try { a.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Exception) { }
         }
     }

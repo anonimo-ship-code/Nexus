@@ -30,12 +30,12 @@ class NexusService : Service(), MessengerListener {
         super.onCreate()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_SERVICE, "Conexión en segundo plano", NotificationManager.IMPORTANCE_MIN)
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESSAGES, "Mensajes", NotificationManager.IMPORTANCE_HIGH)
-        )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_SERVICE, "Conexión en segundo plano", NotificationManager.IMPORTANCE_MIN)
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_MESSAGES, "Mensajes", NotificationManager.IMPORTANCE_HIGH)
+            )
         }
     }
 

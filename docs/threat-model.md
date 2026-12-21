@@ -70,15 +70,15 @@ de los mensajes va cifrado de extremo a extremo en todos los casos.
 
 ## Residuos honestos tras 5C
 
-1. Identidad del iniciador en claro en la iniciación y `sessionId`
-   constante en la cabecera de cada paquete de sesión: quien observe
-   frames enlaza los paquetes de una sesión y sabe quién la abrió.
+1. `sessionId` constante en la cabecera de cada paquete de sesión: quien
+   observe frames enlaza los paquetes de una sesión. La identidad del
+   iniciador ya no va en claro desde la fase 5D (sealed sender).
 2. CLAIM del relé enlaza etiquetas con identidad ante el relé.
 3. UUID BLE fijo: presencia de Nexus detectable por radio cercana.
 4. Sin TLS: destinos y horarios visibles para la red.
 5. Tamaños por bucket y conteo de paquetes siguen filtrando actividad.
 
-## Diseño 5D (siguiente paso, no incluido en 5C)
+## Diseño 5D (sealed sender incluido en 5D; resto, siguiente paso)
 
 - **Sealed sender**: la iniciación viaja en una envoltura cifrada para la
   preclave del receptor; la identidad del emisor va dentro, no en claro.

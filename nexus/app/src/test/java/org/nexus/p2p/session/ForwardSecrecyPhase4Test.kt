@@ -76,8 +76,8 @@ class ForwardSecrecyPhase4Test {
         assertEquals(3L, initiation.bundleGeneration)
         assertTrue(initiation.bundleId.contentEquals(bobPrekeys.bundle.bundleId))
         val wrongGen = Initiation(
-            initiation.identityKey, initiation.ephemeralX25519, initiation.kemCiphertext,
-            initiation.createdAtMillis, initiation.signature, 2L, initiation.bundleId
+            initiation.ephemeralX25519, initiation.kemCiphertext,
+            2L, initiation.bundleId, initiation.sealedNonce, initiation.sealedCiphertext
         )
         expect(SessionFailureReason.BAD_SIGNATURE) {
             HybridHandshake.accept(bobPrekeys, wrongGen, clock = clock)

@@ -935,7 +935,7 @@ class Messenger(
         worker = null
     }
 
-    private fun poke() = synchronized(lock) { wake = true; lock.notifyAll() }
+    private fun poke() = synchronized(lock) { PollPolicy.recordActivity(); wake = true; lock.notifyAll() }
 
     private enum class DeliveryOutcome { TCP_ACCEPTED, RELAY_STORED, FAILED }
 

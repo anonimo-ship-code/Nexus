@@ -8,10 +8,19 @@ import org.nexus.p2p.messaging.Messenger
 
 class SettingsActivity : Activity() {
     private lateinit var messenger: Messenger
+    private var lockDeferred = false
+    private var pendingLockChange: Boolean? = null
+    private val requestAppLock = 4711
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureWindow()
+        if (AppLock.shouldLock(this)) {
+            lockDeferred = true
+            setContentView(label("Nexus bloqueado", 22f))
+            AppLock.showLock(this)
+            return
+        }
         messenger = nexus.messenger
         val s = messenger.settings()
         val root = column()
@@ -51,6 +60,9 @@ class SettingsActivity : Activity() {
             if (on) org.nexus.p2p.NexusService.start(this) else org.nexus.p2p.NexusService.stop(this)
             recreate()
         })
+        root.addView(button(if (AppLock.enabled(this)) "Bloqueo de app: ACTIVADO (tocar para desactivar)" else "Bloqueo de app: DESACTIVADO (tocar para activar)") {
+            toggleAppLock()
+        })
         root.addView(button("Ajustes de batería (permitir uso sin restricciones)") {
             startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         })
@@ -60,6 +72,52 @@ class SettingsActivity : Activity() {
         root.addView(button("Crear copia de seguridad") { backup() })
         root.addView(button("Restaurar copia de seguridad") { restore() })
         setContentView(ScrollView(this).apply { addView(root); applySystemInsets() })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (lockDeferred) {
+            if (AppLock.shouldLock(this)) AppLock.showLock(this) else recreate()
+            return
+        }
+        if (AppLock.shouldLock(this)) AppLock.showLock(this)
+    }
+
+    /** Phase 5B: turning the app lock on or off requires the device credential. */
+    @Suppress("DEPRECATION")
+    private fun toggleAppLock() {
+        val target = !AppLock.enabled(this)
+        if (target && !AppLock.isDeviceSecure(this)) {
+            toast("Primero pon un PIN, patrón o contraseña al móvil en los ajustes de Android; sin eso no hay credencial que confirmar.")
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))
+            return
+        }
+        val intent = AppLock.credentialIntent(
+            this,
+            if (target) "Activar bloqueo de Nexus" else "Desactivar bloqueo de Nexus",
+            "Confirma tu credencial para ${if (target) "activar" else "desactivar"} el bloqueo de la app"
+        )
+        if (intent == null) {
+            toast("No se pudo mostrar la confirmación de credencial. Sin cambios.")
+            return
+        }
+        pendingLockChange = target
+        startActivityForResult(intent, requestAppLock)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != requestAppLock) return
+        val target = pendingLockChange
+        pendingLockChange = null
+        if (resultCode == RESULT_OK && target != null) {
+            AppLock.setEnabled(this, target)
+            if (target) AppLock.markUnlocked()
+            toast(if (target) "Bloqueo de app activado" else "Bloqueo de app desactivado")
+            recreate()
+        } else {
+            toast("Sin cambios: no se confirmó la credencial.")
+        }
     }
 
     private fun chooseMesh() {

@@ -46,8 +46,8 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib
           for f in desktop-lite/src/*.c; do
-            gcc -m32 -march=pentium3 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
-            clang --target=i686-linux-gnu -march=pentium3 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
+            gcc -m32 -march=pentium3 -mno-sse -mno-sse2 -mfpmath=387 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
+            clang --target=i686-linux-gnu -march=pentium3 -mno-sse -mno-sse2 -mfpmath=387 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
           done
           if objdump -d /tmp/*.o | grep -E '%xmm|movaps|movups|addpd|mulpd'; then
             echo "SSE2 detectado"; exit 1

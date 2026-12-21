@@ -68,8 +68,8 @@ private fun run(engine: DesktopEngine, opts: Options) {
             try {
                 val msg = m.send(contact.id, text)
                 // Give the worker a chance to deposit via relay/direct TCP.
-                val deadline = System.currentTimeMillis() + opts.flag("wait")?.toLongOrNull()?.times(1000)
-                    ?: 15_000L
+                val deadline = System.currentTimeMillis() + (opts.flag("wait")?.toLongOrNull()?.times(1000)
+                    ?: 15_000L)
                 while (System.currentTimeMillis() < deadline) {
                     val current = m.conversation(contact.id).firstOrNull { it.id == msg.id }
                     if (current != null && current.status != MessageStatus.QUEUED) break

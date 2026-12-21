@@ -17,6 +17,7 @@ import org.nexus.p2p.messaging.Messenger
 import org.nexus.p2p.messaging.MessengerListener
 import org.nexus.p2p.relay.RelayServer
 import org.nexus.p2p.security.BouncyCastleCryptoEngine
+import org.nexus.p2p.security.CrashSummary
 import org.nexus.p2p.security.CryptoReadiness
 import org.nexus.p2p.storage.AndroidKeystoreMasterKey
 import org.nexus.p2p.storage.Vault
@@ -66,14 +67,22 @@ class NexusApplication : Application() {
 
     private val crashFile get() = File(filesDir, "last_crash.txt")
 
-    /** Returns and deletes the stack trace of the last crash, if any. */
-    fun takeLastCrash(): String? = crashFile.takeIf { it.exists() }?.readText()?.also { crashFile.delete() }
+    /**
+     * Returns and deletes the minimized crash record (time + error class),
+     * if any. A legacy stack-trace file is discarded without being shown.
+     */
+    fun takeLastCrash(): String? {
+        val text = crashFile.takeIf { it.exists() }?.readText() ?: return null
+        crashFile.delete()
+        return if (CrashSummary.isMinimized(text)) text
+        else CrashSummary.format(0L, "LegacyCrashDiscarded")
+    }
 
     override fun onCreate() {
         super.onCreate()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            try { crashFile.writeText("${thread.name}\n" + android.util.Log.getStackTraceString(error)) } catch (_: Exception) { }
+            try { crashFile.writeText(CrashSummary.format(System.currentTimeMillis(), error.javaClass.name)) } catch (_: Exception) { }
             previous?.uncaughtException(thread, error)
         }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

@@ -40,7 +40,7 @@ android {
         minSdk = 23
         targetSdk = 35
         versionCode = 15
-        versionName = "0.13.0-phase5d"
+        versionName = "0.15.0-movil-m2"
     }
 
     signingConfigs {

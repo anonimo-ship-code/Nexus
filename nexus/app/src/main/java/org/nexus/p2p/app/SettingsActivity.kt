@@ -49,10 +49,24 @@ class SettingsActivity : Activity() {
         root.addView(button(if (nexus.relayRunning) "Detener mi relé (puerto 9000)" else "Ser relé para otros (puerto 9000)") {
             try { nexus.setRelayEnabled(!nexus.relayRunning); recreate() } catch (e: Exception) { toast("Relé: ${e.message}") }
         })
+        // Phase 5C: what listens, what is stored for others, and how to purge it.
+        root.addView(label("Escucha directa en el puerto ${s.listenPort}; segundo plano ${if (nexus.backgroundEnabled) "activado" else "desactivado"}."))
+        root.addView(label("Tu relé guarda ${nexus.relayStorageBytes() / 1024} KB de mensajes cifrados de otras personas."))
+        root.addView(button("Vaciar lo que mi relé guarda para otros") {
+            nexus.purgeRelayStore(); toast("Relé vaciado"); recreate()
+        })
+        root.addView(button(if (nexus.publishLocalAddresses) "IP local en mi tarjeta: PUBLICADA (tocar para ocultar)" else "IP local en mi tarjeta: OCULTA (tocar para publicar)") {
+            nexus.publishLocalAddresses = !nexus.publishLocalAddresses
+            toast("Reparte tu tarjeta de nuevo para que el cambio llegue a tus contactos.")
+            recreate()
+        })
         if (BluetoothMeshTransport.supported(this)) {
             root.addView(button("Red Bluetooth: ${MeshSetup.describe(this)} (tocar para cambiar)") { chooseMesh() })
             val (count, bytes) = nexus.mesh.carried()
             root.addView(label("Mensajes de otras personas que llevas: $count (${bytes / 1024} KB)"))
+            root.addView(button("Vaciar lo que la red Bluetooth lleva para otros") {
+                nexus.mesh.clearRelayed(); toast("Malla vaciada"); recreate()
+            })
         }
         root.addView(button(if (nexus.backgroundEnabled) "Segundo plano: ACTIVADO (tocar para desactivar)" else "Segundo plano: DESACTIVADO (tocar para activar)") {
             val on = !nexus.backgroundEnabled

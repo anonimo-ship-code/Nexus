@@ -10,6 +10,7 @@ import org.nexus.p2p.app.QrImage
 import android.os.Bundle
 import android.widget.ArrayAdapter
 import android.widget.ListView
+import org.nexus.p2p.app.AppLock
 import org.nexus.p2p.app.ChatActivity
 import org.nexus.p2p.app.SettingsActivity
 import org.nexus.p2p.app.applySystemInsets
@@ -33,6 +34,7 @@ class MainActivity : Activity(), MessengerListener {
     private class Row(val title: String, val conversation: String)
 
     private var messenger: Messenger? = null
+    private var lockDeferred = false
     private var rows: List<Row> = emptyList()
     private lateinit var list: ListView
     private lateinit var status: android.widget.TextView
@@ -40,6 +42,13 @@ class MainActivity : Activity(), MessengerListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureWindow()
+        // Phase 5B: build nothing sensitive behind the lock screen.
+        if (AppLock.shouldLock(this)) {
+            lockDeferred = true
+            setContentView(label("Nexus bloqueado", 22f))
+            AppLock.showLock(this)
+            return
+        }
         val root = column()
         root.applySystemInsets()
         root.addView(label("NEXUS", 26f))
@@ -101,6 +110,11 @@ class MainActivity : Activity(), MessengerListener {
 
     override fun onResume() {
         super.onResume()
+        if (lockDeferred) {
+            if (AppLock.shouldLock(this)) AppLock.showLock(this) else recreate()
+            return
+        }
+        if (AppLock.shouldLock(this)) { AppLock.showLock(this); return }
         nexus.addListener(this)
         refresh()
     }

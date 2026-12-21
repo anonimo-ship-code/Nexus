@@ -37,10 +37,11 @@ object KalynaGcm {
         singleUseMessageKey: ByteArray,
         associatedData: ByteArray,
         plaintext: ByteArray,
-        nonce: ByteArray = newNonce()
+        nonce: ByteArray = newNonce(),
+        padBucketBytes: Int = BLOCK_BYTES
     ): Packet {
         validateInputs(singleUseMessageKey, associatedData, nonce)
-        val framed = frame(plaintext)
+        val framed = frame(plaintext, padBucketBytes)
         val key = singleUseMessageKey.copyOf()
         return try {
             val cipher = KGCMBlockCipher(DSTU7624Engine(512))
@@ -100,10 +101,16 @@ object KalynaGcm {
         }
     }
 
-    private fun frame(plaintext: ByteArray): ByteArray {
+    private fun frame(plaintext: ByteArray, padBucketBytes: Int = BLOCK_BYTES): ByteArray {
         require(plaintext.size <= MAX_PLAINTEXT_BYTES) { "Message is too large." }
+        // Phase 5C: session packets pad to a coarse bucket (PaddingPolicy);
+        // the reader already accepts any multiple of BLOCK_BYTES with zero
+        // padding, so old and new clients open each other's packets.
+        require(padBucketBytes >= BLOCK_BYTES && padBucketBytes % BLOCK_BYTES == 0) {
+            "Padding bucket must be a multiple of the block size."
+        }
         val minimum = LENGTH_BYTES + plaintext.size
-        val padded = ((minimum + BLOCK_BYTES - 1) / BLOCK_BYTES) * BLOCK_BYTES
+        val padded = maxOf(padBucketBytes, ((minimum + padBucketBytes - 1) / padBucketBytes) * padBucketBytes)
         return ByteBuffer.allocate(padded)
             .putInt(plaintext.size)
             .put(plaintext)

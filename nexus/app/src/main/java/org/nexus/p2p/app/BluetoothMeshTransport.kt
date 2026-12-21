@@ -161,7 +161,8 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         if (Build.VERSION.SDK_INT < 29) return
         val now = System.currentTimeMillis()
         val previous = lastSync[device.address]
-        if (previous != null && now - previous < RESYNC_MILLIS) return
+        // Phase 5C: per-device jitter so encounters do not retry on an exact period.
+        if (previous != null && now - previous < RESYNC_MILLIS + (device.address.hashCode() and 0x7fff) % 30_000L) return
         if (!slots.tryAcquire()) return
         lastSync[device.address] = now
         if (lastSync.size > 256) lastSync.entries.removeIf { now - it.value > 10 * 60_000L } // addresses rotate: do not grow forever

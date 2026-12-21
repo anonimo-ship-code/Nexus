@@ -70,6 +70,13 @@ class RelayServer(
     private val rate = ConcurrentHashMap<String, LongArray>() // ip -> [windowStart, requests, puts]
     val boundPort: Int get() = server?.localPort ?: 0
 
+    /** Phase 5C: forgets every stored blob (claims are kept). Owner-initiated purge. */
+    @Synchronized fun purge() {
+        boxes.values.forEach { blobs -> blobs.forEach { it.file?.delete() } }
+        boxes.clear()
+        totalBytes = 0L
+    }
+
     @Synchronized fun start() {
         if (server != null) return
         dir?.let { loadFromDisk(it) }

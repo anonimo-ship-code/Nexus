@@ -1,6 +1,7 @@
 package org.nexus.p2p
 
 import android.app.Notification
+import androidx.core.app.NotificationCompat
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -28,16 +29,18 @@ class NexusService : Service(), MessengerListener {
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_SERVICE, "Conexión en segundo plano", NotificationManager.IMPORTANCE_MIN)
         )
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_MESSAGES, "Mensajes", NotificationManager.IMPORTANCE_HIGH)
         )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = Notification.Builder(this, CHANNEL_SERVICE)
+        val notification = NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("NEXUS")
             .setContentText("Escuchando mensajes")
@@ -78,9 +81,9 @@ class NexusService : Service(), MessengerListener {
         val pending = PendingIntent.getActivity(
             this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val hidden = Notification.Builder(this, CHANNEL_MESSAGES)
+        val hidden = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("NEXUS").setContentText("Nuevo mensaje en Nexus").build()
-        val notification = Notification.Builder(this, CHANNEL_MESSAGES)
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("NEXUS")
             .setContentText("Nuevo mensaje en Nexus")

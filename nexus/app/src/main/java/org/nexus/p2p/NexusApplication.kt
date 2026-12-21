@@ -9,6 +9,7 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.CopyOnWriteArrayList
+import org.nexus.p2p.app.AppLock
 import org.nexus.p2p.app.BluetoothMeshTransport
 import org.nexus.p2p.mesh.MeshMode
 import org.nexus.p2p.mesh.MeshNode
@@ -87,7 +88,12 @@ class NexusApplication : Application() {
         }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) { started++ }
-            override fun onActivityStopped(activity: Activity) { started-- }
+            override fun onActivityStopped(activity: Activity) {
+                started--
+                // Phase 5B: last screen gone = app in background; the
+                // auto-lock timeout counts from here.
+                if (started == 0) AppLock.markBackgrounded()
+            }
             override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}

@@ -125,23 +125,31 @@ class Vault(private val file: File?, masterKey: ByteArray) {
             out.write(packet.nonce + packet.ciphertextAndTag)
             out.flush(); out.fd.sync()
         }
-        try {
-            Files.move(
-                temp.toPath(),
-                file.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (e: AtomicMoveNotSupportedException) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
             try {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            } catch (e2: Exception) {
+                Files.move(
+                    temp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (e: AtomicMoveNotSupportedException) {
+                try {
+                    Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                } catch (e2: Exception) {
+                    temp.delete()
+                    throw CryptoFailure("Could not write the vault.")
+                }
+            } catch (e: Exception) {
                 temp.delete()
                 throw CryptoFailure("Could not write the vault.")
             }
-        } catch (e: Exception) {
-            temp.delete()
-            throw CryptoFailure("Could not write the vault.")
+        } else {
+            if (file.exists()) file.delete()
+            if (!temp.renameTo(file)) {
+                temp.delete()
+                throw CryptoFailure("Could not write the vault.")
+            }
         }
         file.parentFile?.let { parent ->
             runCatching { java.io.RandomAccessFile(parent, "r").use { it.fd.sync() } }

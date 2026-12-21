@@ -21,6 +21,7 @@ class ChatActivity : Activity(), MessengerListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        secureWindow()
         messenger = nexus.messenger
         conversation = intent.getStringExtra(EXTRA_CONVERSATION) ?: run { finish(); return }
 
@@ -104,7 +105,7 @@ class ChatActivity : Activity(), MessengerListener {
         AlertDialog.Builder(this).setTitle("Huella de ${nameOf(conversation)}")
             .setMessage("$fp\n\nCompárala con la que ve tu contacto. Si coincide, márcalo como verificado.")
             .setPositiveButton("Verificado") { _, _ -> messenger.setVerified(conversation, true) }
-            .setNegativeButton("Cerrar", null).show()
+            .setNegativeButton("Cerrar", null).showSecure()
     }
 
     private fun confirmDelete() {
@@ -112,7 +113,7 @@ class ChatActivity : Activity(), MessengerListener {
             .setMessage("Se borran sus sesiones y mensajes pendientes. ¿Borro también el historial?")
             .setPositiveButton("Borrar todo") { _, _ -> messenger.deleteContact(conversation, deleteHistory = true); finish() }
             .setNeutralButton("Conservar historial") { _, _ -> messenger.deleteContact(conversation); finish() }
-            .setNegativeButton("Cancelar", null).show()
+            .setNegativeButton("Cancelar", null).showSecure()
     }
 
     private fun showMembers() {
@@ -126,12 +127,12 @@ class ChatActivity : Activity(), MessengerListener {
             if (isAdmin && target != me) {
                 AlertDialog.Builder(this).setTitle("Quitar a ${nameOf(target)}").setPositiveButton("Quitar") { _, _ ->
                     try { messenger.removeGroupMember(groupHex, target) } catch (e: Exception) { toast(e.message ?: "Error") }
-                }.setNegativeButton("Cancelar", null).show()
+                }.setNegativeButton("Cancelar", null).showSecure()
             }
         }
         if (isAdmin) builder.setNeutralButton("Añadir") { _, _ -> addMember(groupHex, group.members.map { it.contactId }) }
         else builder.setNeutralButton("Salir del grupo") { _, _ -> messenger.leaveGroup(groupHex); finish() }
-        builder.setNegativeButton("Cerrar", null).show()
+        builder.setNegativeButton("Cerrar", null).showSecure()
     }
 
     private fun addMember(groupHex: String, current: List<String>) {
@@ -140,7 +141,7 @@ class ChatActivity : Activity(), MessengerListener {
         AlertDialog.Builder(this).setTitle("Añadir al grupo")
             .setItems(candidates.map { it.alias }.toTypedArray()) { _, i ->
                 try { messenger.addGroupMember(groupHex, candidates[i].id) } catch (e: Exception) { toast(e.message ?: "Error") }
-            }.setNegativeButton("Cancelar", null).show()
+            }.setNegativeButton("Cancelar", null).showSecure()
     }
 
     companion object { const val EXTRA_CONVERSATION = "conversation" }

@@ -127,10 +127,12 @@ class SessionTest {
         val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate(), clock = clock)
         val (initiation, _) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
 
+        val badSealed = initiation.sealedCiphertext.copyOf()
+        badSealed[0] = (badSealed[0].toInt() xor 1).toByte()
         val badSignature = Initiation(
-            initiation.identityKey, initiation.ephemeralX25519, initiation.kemCiphertext,
-            initiation.createdAtMillis, ByteArray(64),
-            initiation.bundleGeneration, initiation.bundleId
+            initiation.ephemeralX25519, initiation.kemCiphertext,
+            initiation.bundleGeneration, initiation.bundleId,
+            initiation.sealedNonce, badSealed
         )
         expect(SessionFailureReason.BAD_SIGNATURE) { HybridHandshake.accept(bobPrekeys, badSignature, clock = clock) }
 

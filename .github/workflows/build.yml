@@ -14,23 +14,23 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
       - name: Descargar código
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Instalar Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Instalar Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Preparar Gradle
         run: chmod +x nexus/gradlew
@@ -61,14 +61,17 @@ jobs:
             ./gradlew assembleDebug --stacktrace
             cp app/build/outputs/apk/debug/*.apk ../dist/Nexus-debug-SOLO-PRUEBAS.apk
           fi
+          cp tools/nexus-relay.jar ../dist/ 2>/dev/null || true
+          printf 'commit=%s\nref=%s\n' "$GITHUB_SHA" "$GITHUB_REF" > ../dist/BUILD-INFO.txt
           cd ../dist
           sha256sum *.apk > SHA256SUMS.txt
+          if [ -f nexus-relay.jar ]; then sha256sum nexus-relay.jar >> SHA256SUMS.txt; fi
           cat SHA256SUMS.txt
 
       - name: Guardar APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Nexus-APK
+          name: Nexus-APK-${{ github.sha }}
           path: dist/*
           if-no-files-found: error
           retention-days: 14

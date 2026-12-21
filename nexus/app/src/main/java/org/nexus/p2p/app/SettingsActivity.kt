@@ -11,6 +11,7 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        secureWindow()
         messenger = nexus.messenger
         val s = messenger.settings()
         val root = column()
@@ -66,7 +67,7 @@ class SettingsActivity : Activity() {
         val names = arrayOf("Relé: ayudar a reenviar mensajes cifrados de otros", "Solo mis mensajes", "Apagada")
         AlertDialog.Builder(this).setTitle("Red Bluetooth").setItems(names) { _, i ->
             MeshSetup.configure(this, modes[i]); recreate()
-        }.setNegativeButton("Cancelar", null).show()
+        }.setNegativeButton("Cancelar", null).showSecure()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -77,8 +78,10 @@ class SettingsActivity : Activity() {
     private fun lines(text: String) = text.split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
 
     private fun backup() {
-        val password = input("Contraseña de la copia")
-        ask("Copia de seguridad", password, "Crear") {
+        val password = passwordInput("Contraseña de la copia")
+        val box = column()
+        box.addView(password); box.addView(passwordToggle(password))
+        ask("Copia de seguridad", box, "Crear") {
             val pw = password.text.toString()
             if (pw.length < 8) { toast("Usa al menos 8 caracteres"); return@ask }
             toast("Cifrando y repartiendo fragmentos…")
@@ -86,9 +89,14 @@ class SettingsActivity : Activity() {
                 try {
                     val result = messenger.createBackup(pw)
                     runOnUiThread {
-                        AlertDialog.Builder(this).setTitle("Frase de recuperación")
-                            .setMessage("${result.phrase}\n\nGuárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3).")
-                            .setPositiveButton("La he guardado", null).show()
+                        // Phase 5A: the phrase stays hidden until explicitly revealed.
+                        val phraseView = label("Frase oculta. Pulsa «Mostrar frase» solo cuando nadie mire.")
+                        val phraseBox = column()
+                        phraseBox.addView(phraseView)
+                        phraseBox.addView(label("Guárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3)."))
+                        phraseBox.addView(button("Mostrar frase") { phraseView.text = result.phrase })
+                        AlertDialog.Builder(this).setTitle("Frase de recuperación").setView(phraseBox)
+                            .setPositiveButton("La he guardado", null).showSecure()
                     }
                 } catch (e: Exception) { runOnUiThread { toast("Error: ${e.message}") } }
             }.start()
@@ -97,10 +105,12 @@ class SettingsActivity : Activity() {
 
     private fun restore() {
         val box = column()
-        val phrase = input("Frase de recuperación")
-        val password = input("Contraseña")
+        val phrase = passwordInput("Frase de recuperación")
+        val password = passwordInput("Contraseña")
         val relays = input("Relés (host:puerto, uno por línea)", messenger.settings().relays.joinToString("\n"), 3)
-        box.addView(phrase); box.addView(password); box.addView(relays)
+        box.addView(phrase); box.addView(passwordToggle(phrase))
+        box.addView(password); box.addView(passwordToggle(password))
+        box.addView(relays)
         ask("Restaurar copia (sustituye la identidad y datos actuales)", box, "Restaurar") {
             toast("Buscando fragmentos…")
             Thread {

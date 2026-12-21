@@ -71,7 +71,7 @@ class RelayServer(
     val boundPort: Int get() = server?.localPort ?: 0
 
     /** Phase 5C: forgets every stored blob (claims are kept). Owner-initiated purge. */
-    @Synchronized fun purge() {
+    @Synchronized fun purgeAll() {
         boxes.values.forEach { blobs -> blobs.forEach { it.file?.delete() } }
         boxes.clear()
         totalBytes = 0L

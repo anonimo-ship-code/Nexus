@@ -8,6 +8,7 @@ import org.nexus.p2p.domain.MessagePolicy
 import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.Hkdf
 import org.nexus.p2p.security.IdentityVerifier
+import org.nexus.p2p.security.KalynaGcm
 import org.nexus.p2p.security.LocalIdentity
 import org.nexus.p2p.security.MlKem1024
 import org.nexus.p2p.security.Wire
@@ -121,33 +122,56 @@ class LocalPrekeys internal constructor(
     }
 }
 
-/** First message of a session, sent by the initiator. Names the exact prekey bundle used. */
+/**
+ * First message of a session, sent by the initiator. Names the exact prekey
+ * bundle used.
+ *
+ * Phase 5D (sealed sender): the initiator identity, creation time and the
+ * initiation signature no longer travel in clear. They are inside
+ * [sealedCiphertext], an AEAD envelope keyed from the same ML-KEM-1024 +
+ * X25519 secrets as the session (separate HKDF label), bound as AAD to the
+ * bundle id/generation and the ephemeral/KEM values. A relay or LAN observer
+ * sees only the recipient bundle it was addressed to — which the mailbox tag
+ * already revealed — not who opened the session. The old clear format is not
+ * parsed at all: no dual trust in a format that leaks the sender.
+ */
 class Initiation(
-    val identityKey: ByteArray,
     val ephemeralX25519: ByteArray,
     val kemCiphertext: ByteArray,
-    val createdAtMillis: Long,
-    val signature: ByteArray,
-    val bundleGeneration: Long = 0,
-    val bundleId: ByteArray = ByteArray(0)
+    val bundleGeneration: Long,
+    val bundleId: ByteArray,
+    val sealedNonce: ByteArray,
+    val sealedCiphertext: ByteArray
 ) {
     fun toBytes(): ByteArray = Wire.concat(
-        identityKey, ephemeralX25519, kemCiphertext, Wire.longBytes(createdAtMillis),
-        Wire.longBytes(bundleGeneration), bundleId, signature
+        ephemeralX25519, kemCiphertext, Wire.longBytes(bundleGeneration),
+        bundleId, sealedNonce, sealedCiphertext
     )
 
     companion object {
+        // Envelope plaintext is identity(32) + createdAt(8) + signature(64),
+        // length-prefixed and framed to 128 bytes; plus the 64-byte tag.
+        const val SEALED_BYTES = 192
+
         fun fromBytes(data: ByteArray): Initiation {
-            // ML-KEM-1024 ciphertext is 1568 bytes; identity/ephemeral 32, signature 64.
-            val f = Wire.split(data, maxFields = 7, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
-            if (f.size != 7 || f[0].size != 32 || f[1].size != 32 ||
-                f[2].size != PrekeyBundle.KEM_PUBLIC_BYTES || f[3].size != 8 ||
-                f[4].size != 8 || f[5].size != PrekeyBundle.ID_BYTES || f[6].size != 64
+            // ML-KEM-1024 ciphertext is 1568 bytes; ephemeral 32, nonce 64.
+            val f = Wire.split(data, maxFields = 6, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
+            if (f.size != 6 || f[0].size != 32 ||
+                f[1].size != PrekeyBundle.KEM_PUBLIC_BYTES || f[2].size != 8 ||
+                f[3].size != PrekeyBundle.ID_BYTES || f[4].size != KalynaGcm.NONCE_BYTES ||
+                f[5].size != SEALED_BYTES
             ) throw SessionFailure(SessionFailureReason.MALFORMED)
-            return Initiation(f[0], f[1], f[2], Wire.toLong(f[3]), f[6], Wire.toLong(f[4]), f[5])
+            return Initiation(f[0], f[1], Wire.toLong(f[2]), f[3], f[4], f[5])
         }
     }
 }
+
+/** Result of accepting a sealed initiation: the sender is known only now. */
+class AcceptedInitiation(
+    val session: Session,
+    val identityKey: ByteArray,
+    val createdAtMillis: Long
+)
 
 /**
  * Hybrid session establishment: ML-KEM-1024 + X25519, bound to the Ed25519 identities.
@@ -202,16 +226,28 @@ object HybridHandshake {
         try {
             try {
                 ephemeral.generateSecret(X25519PublicKeyParameters(remote.x25519PublicKey, 0), dh, 0)
-            } catch (error: Exception) {
+            } catch (error: IllegalStateException) {
+                // Bouncy Castle rejects small-order X25519 points this way.
                 throw SessionFailure(SessionFailureReason.MALFORMED, error)
             }
             if (dh.all { it == 0.toByte() }) throw SessionFailure(SessionFailureReason.MALFORMED)
             val transcript = transcript(remote, identity.signingPublicKey, ephemeralPublic, encapsulation.ciphertext, now)
             val signature = identity.sign(initiationSigned(transcript))
             val session = deriveSession(encapsulation.sharedSecret, dh, transcript, true, now, policy, clock)
+            // Phase 5D: seal identity + time + signature for the recipient.
+            val coreHash = sealedCoreHash(remote, ephemeralPublic, encapsulation.ciphertext)
+            val envelopeKey = envelopeKey(encapsulation.sharedSecret, dh, coreHash)
+            val sealed = try {
+                KalynaGcm.encrypt(
+                    envelopeKey, coreHash,
+                    Wire.concat(identity.signingPublicKey, Wire.longBytes(now), signature)
+                )
+            } finally {
+                envelopeKey.fill(0)
+            }
             return Initiation(
-                identity.signingPublicKey, ephemeralPublic, encapsulation.ciphertext, now, signature,
-                remote.generation, remote.bundleId
+                ephemeralPublic, encapsulation.ciphertext,
+                remote.generation, remote.bundleId, sealed.nonce, sealed.ciphertextAndTag
             ) to session
         } finally {
             dh.fill(0)
@@ -224,47 +260,108 @@ object HybridHandshake {
         initiation: Initiation,
         policy: MessagePolicy = MessagePolicy(),
         clock: () -> Long = System::currentTimeMillis
-    ): Session {
+    ): Session = acceptDetailed(prekeys, initiation, policy, clock).session
+
+    fun acceptDetailed(
+        prekeys: LocalPrekeys,
+        initiation: Initiation,
+        policy: MessagePolicy = MessagePolicy(),
+        clock: () -> Long = System::currentTimeMillis
+    ): AcceptedInitiation {
         val now = clock()
-        // Freshness: small future skew, at most 72 h old. A captured
-        // initiation replayed later is rejected here and by the caller's
-        // persistent seen-hash registry.
-        if (initiation.createdAtMillis > now + PrekeyBundle.MAX_FUTURE_MILLIS ||
-            initiation.createdAtMillis < now - MAX_INIT_AGE_MILLIS
-        ) throw SessionFailure(SessionFailureReason.MESSAGE_EXPIRED)
-        // The initiation must name this exact bundle, and the bundle must
-        // have been usable when the initiation was created (48 h of grace
-        // past expiry covers initiations already in flight at rotation).
+        // The initiation must name this exact bundle, and the bundle must not
+        // be past its in-flight grace. (Usability at creation time is checked
+        // after opening the envelope, which carries the creation time.)
         if (initiation.bundleGeneration != prekeys.bundle.generation ||
             !initiation.bundleId.contentEquals(prekeys.bundle.bundleId) ||
-            !prekeys.bundle.isUsableAt(initiation.createdAtMillis) ||
             prekeys.bundle.expiresAtMillis <= now - BUNDLE_GRACE_MILLIS
         ) throw SessionFailure(SessionFailureReason.BAD_SIGNATURE)
-        val transcript = transcript(
-            prekeys.bundle, initiation.identityKey, initiation.ephemeralX25519,
-            initiation.kemCiphertext, initiation.createdAtMillis
-        )
-        if (!IdentityVerifier.verify(initiation.identityKey, initiationSigned(transcript), initiation.signature)) {
-            throw SessionFailure(SessionFailureReason.BAD_SIGNATURE)
-        }
         val dh = ByteArray(32)
         val kemSecret: ByteArray
         try {
             kemSecret = MlKem1024.decapsulate(prekeys.kemPrivateKey, initiation.kemCiphertext)
-            prekeys.x25519Private.generateSecret(
-                X25519PublicKeyParameters(initiation.ephemeralX25519, 0), dh, 0
-            )
+            try {
+                prekeys.x25519Private.generateSecret(
+                    X25519PublicKeyParameters(initiation.ephemeralX25519, 0), dh, 0
+                )
+            } catch (error: IllegalStateException) {
+                throw SessionFailure(SessionFailureReason.MALFORMED, error)
+            }
             if (dh.all { it == 0.toByte() }) throw SessionFailure(SessionFailureReason.MALFORMED)
+        } catch (error: SessionFailure) {
+            dh.fill(0)
+            throw error
         } catch (error: CryptoFailure) {
+            dh.fill(0)
             throw SessionFailure(SessionFailureReason.MALFORMED, error)
         } catch (error: Exception) {
+            dh.fill(0)
             throw SessionFailure(SessionFailureReason.MALFORMED, error)
         }
         try {
-            return deriveSession(kemSecret, dh, transcript, false, initiation.createdAtMillis, policy, clock)
+            // Open the sealed sender envelope before trusting anything in it.
+            val coreHash = sealedCoreHash(prekeys.bundle, initiation.ephemeralX25519, initiation.kemCiphertext)
+            val envelopeKey = envelopeKey(kemSecret, dh, coreHash)
+            val inner = try {
+                KalynaGcm.decrypt(
+                    envelopeKey, coreHash,
+                    KalynaGcm.Packet(initiation.sealedNonce, initiation.sealedCiphertext)
+                )
+            } catch (error: CryptoFailure) {
+                throw SessionFailure(SessionFailureReason.BAD_SIGNATURE, error)
+            } finally {
+                envelopeKey.fill(0)
+            }
+            val f = try {
+                Wire.split(inner, maxFields = 3, maxFieldBytes = 64)
+            } catch (error: CryptoFailure) {
+                throw SessionFailure(SessionFailureReason.MALFORMED, error)
+            }
+            if (f.size != 3 || f[0].size != 32 || f[1].size != 8 || f[2].size != 64) {
+                throw SessionFailure(SessionFailureReason.MALFORMED)
+            }
+            val identityKey = f[0]
+            val createdAtMillis = Wire.toLong(f[1])
+            val signature = f[2]
+            // Freshness: small future skew, at most 72 h old. A captured
+            // initiation replayed later is rejected here and by the caller's
+            // persistent seen-hash registry.
+            if (createdAtMillis > now + PrekeyBundle.MAX_FUTURE_MILLIS ||
+                createdAtMillis < now - MAX_INIT_AGE_MILLIS
+            ) throw SessionFailure(SessionFailureReason.MESSAGE_EXPIRED)
+            if (!prekeys.bundle.isUsableAt(createdAtMillis)) {
+                throw SessionFailure(SessionFailureReason.BAD_SIGNATURE)
+            }
+            val transcript = transcript(
+                prekeys.bundle, identityKey, initiation.ephemeralX25519,
+                initiation.kemCiphertext, createdAtMillis
+            )
+            if (!IdentityVerifier.verify(identityKey, initiationSigned(transcript), signature)) {
+                throw SessionFailure(SessionFailureReason.BAD_SIGNATURE)
+            }
+            val session = deriveSession(kemSecret, dh, transcript, false, createdAtMillis, policy, clock)
+            return AcceptedInitiation(session, identityKey, createdAtMillis)
         } finally {
             dh.fill(0)
             kemSecret.fill(0)
+        }
+    }
+
+    /** AAD/salt binding the envelope to bundle, ephemeral and KEM ciphertext. */
+    private fun sealedCoreHash(responder: PrekeyBundle, ephemeral: ByteArray, kemCt: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-512").digest(
+            Wire.concat(
+                Wire.ascii("NEXUS/v3/sealed-sender"), responder.bundleId,
+                Wire.longBytes(responder.generation), ephemeral, kemCt
+            )
+        )
+
+    private fun envelopeKey(kemSecret: ByteArray, dh: ByteArray, coreHash: ByteArray): ByteArray {
+        val ikm = kemSecret + dh
+        return try {
+            Hkdf.sha512(ikm, coreHash, Wire.ascii("NEXUS/v3/sealed-sender-key"), KalynaGcm.KEY_BYTES)
+        } finally {
+            ikm.fill(0)
         }
     }
 
@@ -272,13 +369,14 @@ object HybridHandshake {
         responder: PrekeyBundle, initiatorKey: ByteArray, ephemeral: ByteArray, kemCt: ByteArray, createdAt: Long
     ): ByteArray = MessageDigest.getInstance("SHA-512").digest(
         Wire.concat(
-            Wire.ascii("NEXUS/v2/transcript"), responder.toBytes(), initiatorKey,
+            Wire.ascii("NEXUS/v3/transcript"), responder.toBytes(), initiatorKey,
             ephemeral, kemCt, Wire.longBytes(createdAt),
             Wire.longBytes(responder.generation), responder.bundleId
         )
     )
 
-    private fun initiationSigned(transcript: ByteArray) = Wire.concat(Wire.ascii("NEXUS/v2/init"), transcript)
+    private fun initiationSigned(transcript: ByteArray) =
+        Wire.concat(Wire.ascii("NEXUS/v3/init-sealed"), transcript)
 
     private fun deriveSession(
         kemSecret: ByteArray, dh: ByteArray, transcript: ByteArray, initiator: Boolean,

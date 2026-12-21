@@ -87,7 +87,7 @@ class NexusService : Service(), MessengerListener {
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("NEXUS")
             .setContentText("Nuevo mensaje en Nexus")
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(hidden)
             .setContentIntent(pending)
             .setAutoCancel(true)

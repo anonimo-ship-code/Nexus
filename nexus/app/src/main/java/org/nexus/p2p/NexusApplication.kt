@@ -151,7 +151,7 @@ class NexusApplication : Application() {
 
     /** Phase 5C: drops every blob our relay carries for others. */
     fun purgeRelayStore() {
-        relay?.purge()
+        relay?.purgeAll()
         try { File(filesDir, "relay").listFiles()?.forEach { if (it.name.endsWith(".blob")) it.delete() } } catch (_: Exception) { }
     }
 

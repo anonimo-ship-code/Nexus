@@ -198,10 +198,11 @@ class MeshNodeTest {
                 server.accept().use { s ->
                     val input = DataInputStream(s.getInputStream().buffered()); val out = DataOutputStream(s.getOutputStream().buffered())
                     org.nexus.p2p.transport.Frames.read(input)                                    // hello
-                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(1, 1, 1))
+                    val salt = ByteArray(16) { 5 }
+                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(1, 2, 0) + salt)
                     org.nexus.p2p.transport.Frames.read(input)                                    // inventory
                     val fakeId = MeshNode.idOf(tagOther, message)
-                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(2) + tagOther + fakeId + org.nexus.p2p.security.Wire.intBytes(3600) + byteArrayOf(0))
+                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(2) + MeshPrivacy.tagProof(tagOther, salt) + MeshPrivacy.ephemeralId(fakeId, salt) + org.nexus.p2p.security.Wire.intBytes(3600) + byteArrayOf(0))
                     val want = org.nexus.p2p.transport.Frames.read(input)!!                      // the relay asks for the fake
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(3))
                     org.nexus.p2p.transport.Frames.read(input)                                    // relay blobs (none)
@@ -234,10 +235,11 @@ class MeshNodeTest {
                 server.accept().use { s ->
                     val input = DataInputStream(s.getInputStream().buffered()); val out = DataOutputStream(s.getOutputStream().buffered())
                     org.nexus.p2p.transport.Frames.read(input)
-                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(1, 1, 1))
+                    val salt = ByteArray(16) { 6 }
+                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(1, 2, 0) + salt)
                     org.nexus.p2p.transport.Frames.read(input)
                     val claimed = MeshNode.idOf(tagT, "lo prometido".toByteArray())
-                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(2) + tagT + claimed + org.nexus.p2p.security.Wire.intBytes(3600) + byteArrayOf(0))
+                    org.nexus.p2p.transport.Frames.write(out, byteArrayOf(2) + MeshPrivacy.tagProof(tagT, salt) + MeshPrivacy.ephemeralId(claimed, salt) + org.nexus.p2p.security.Wire.intBytes(3600) + byteArrayOf(0))
                     org.nexus.p2p.transport.Frames.read(input)
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(3))
                     org.nexus.p2p.transport.Frames.read(input)

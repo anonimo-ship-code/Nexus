@@ -682,13 +682,13 @@ class Messenger(
     }
 
     /** New-session rate limit per contact and global (fixed hourly window). */
-    private fun allowInitiation(contactId: String): Boolean {
+    private fun allowInitiation(contactId: String, limit: Int = MAX_INIT_PER_CONTACT_HOUR): Boolean {
         val now = clock()
         if (initAttempts.size > 1024) initAttempts.entries.removeAll { now - it.value[0] > 3600_000 }
         val entry = initAttempts.getOrPut(contactId) { longArrayOf(now, 0) }
         if (now - entry[0] > 3600_000) { entry[0] = now; entry[1] = 0 }
         if (now - initGlobal[0] > 3600_000) { initGlobal[0] = now; initGlobal[1] = 0 }
-        if (entry[1] >= MAX_INIT_PER_CONTACT_HOUR || initGlobal[1] >= MAX_INIT_GLOBAL_HOUR) return false
+        if (entry[1] >= limit || initGlobal[1] >= MAX_INIT_GLOBAL_HOUR) return false
         entry[1]++
         initGlobal[1]++
         return true
@@ -711,12 +711,11 @@ class Messenger(
                 val initiation = try { Initiation.fromBytes(parts[0]) }
                     catch (_: Exception) { return FrameResult.RejectedInvalid }
                 val packet = parts[1]
-                val contactId = ContactCard.idOf(initiation.identityKey)
-                if (contactMap[contactId] == null) {
-                    if (notifiedUnknown.size > 100) notifiedUnknown.clear()
-                    if (notifiedUnknown.add(contactId)) listener?.onUnknownSender(IdentityVerifier.fingerprint(initiation.identityKey))
-                    return FrameResult.RejectedUnknown
-                }
+                // Phase 5D: sealed sender — the contact is known only after
+                // the envelope is opened and the signature verified below.
+                var contactId = ""
+                var acceptedCreatedAt = 0L
+                var acceptedIdentity = ByteArray(0)
                 val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
                 var pending: SessionEntry? = null
                 if (sessions[Wire.hex(sid)] == null) {
@@ -727,14 +726,12 @@ class Messenger(
                         return FrameResult.Duplicate
                     }
                     pruneSessions()
-                    if (sessions.size >= MAX_SESSIONS ||
-                        sessions.values.count { it.contactId == contactId } >= MAX_SESSIONS_PER_CONTACT
-                    ) return FrameResult.RejectedInvalid
-                    if (!allowInitiation(contactId)) return FrameResult.RejectedInvalid
+                    if (sessions.size >= MAX_SESSIONS) return FrameResult.RejectedInvalid
+                    if (!allowInitiation("sealed-preauth", MAX_INIT_GLOBAL_HOUR)) return FrameResult.RejectedInvalid
                     prunePrekeysLocked()
                     var session: Session? = null
                     for (set in prekeys) {
-                        try { session = HybridHandshake.accept(set.prekeys, initiation, policy, clock); break }
+                        try { val accepted = HybridHandshake.acceptDetailed(set.prekeys, initiation, policy, clock); session = accepted.session; contactId = ContactCard.idOf(accepted.identityKey); acceptedCreatedAt = accepted.createdAtMillis; acceptedIdentity = accepted.identityKey; break }
                         catch (e: SessionFailure) {
                             if (e.reason == SessionFailureReason.MESSAGE_EXPIRED) {
                                 return FrameResult.RejectedExpired
@@ -743,6 +740,19 @@ class Messenger(
                         }
                     }
                     if (session == null || !session.sessionId.contentEquals(sid)) return FrameResult.RejectedInvalid
+                    if (contactMap[contactId] == null) {
+                        if (notifiedUnknown.size > 100) notifiedUnknown.clear()
+                        if (notifiedUnknown.add(contactId)) {
+                            listener?.onUnknownSender(IdentityVerifier.fingerprint(acceptedIdentity))
+                        }
+                        session.close()
+                        // Kept in the relay: the contact may be added later.
+                        return FrameResult.RejectedUnknown
+                    }
+                    if (sessions.values.count { it.contactId == contactId } >= MAX_SESSIONS_PER_CONTACT) {
+                        session.close()
+                        return FrameResult.RejectedInvalid
+                    }
                     // Not persisted yet: openPacket stores it only if the first
                     // packet authenticates, so junk INITs cannot fill the vault.
                     pending = SessionEntry(contactId, session, null)
@@ -752,7 +762,7 @@ class Messenger(
                     if (result == FrameResult.AcceptedPersisted || result == FrameResult.Duplicate) {
                         vault.put(
                             "initSeen/" + initiationSeenKey(initiation),
-                            Wire.longBytes(initiation.createdAtMillis + HybridHandshake.MAX_INIT_AGE_MILLIS)
+                            Wire.longBytes(acceptedCreatedAt + HybridHandshake.MAX_INIT_AGE_MILLIS)
                         )
                         markPrekeyUsedLocked(initiation.bundleId)
                         // Responder ephemeral contribution: offer a fresh

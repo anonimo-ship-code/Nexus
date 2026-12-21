@@ -2,6 +2,9 @@ package org.nexus.p2p.storage
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.Hkdf
@@ -122,9 +125,21 @@ class Vault(private val file: File?, masterKey: ByteArray) {
             out.write(packet.nonce + packet.ciphertextAndTag)
             out.flush(); out.fd.sync()
         }
-        // rename(2) replaces atomically on Android/Linux; never delete the
-        // valid original first. If the rename fails, the old vault stays.
-        if (!temp.renameTo(file)) {
+        try {
+            Files.move(
+                temp.toPath(),
+                file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (e: AtomicMoveNotSupportedException) {
+            try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (e2: Exception) {
+                temp.delete()
+                throw CryptoFailure("Could not write the vault.")
+            }
+        } catch (e: Exception) {
             temp.delete()
             throw CryptoFailure("Could not write the vault.")
         }

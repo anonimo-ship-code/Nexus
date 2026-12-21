@@ -155,7 +155,11 @@ class Initiation(
 
         fun fromBytes(data: ByteArray): Initiation {
             // ML-KEM-1024 ciphertext is 1568 bytes; ephemeral 32, nonce 64.
-            val f = Wire.split(data, maxFields = 6, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
+            val f = try {
+                Wire.split(data, maxFields = 6, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
+            } catch (error: CryptoFailure) {
+                throw SessionFailure(SessionFailureReason.MALFORMED)
+            }
             if (f.size != 6 || f[0].size != 32 ||
                 f[1].size != PrekeyBundle.KEM_PUBLIC_BYTES || f[2].size != 8 ||
                 f[3].size != PrekeyBundle.ID_BYTES || f[4].size != KalynaGcm.NONCE_BYTES ||

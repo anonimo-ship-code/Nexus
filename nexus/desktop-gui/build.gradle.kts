@@ -26,7 +26,6 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb
             )
             packageName = "Nexus"
-            packageVersion = "0.1.0"
             description = "Nexus encrypted messaging (desktop)"
         }
     }

@@ -72,30 +72,24 @@ class NexusService : Service(), MessengerListener {
 
     override fun onMessage(conversationId: String, message: ChatMessage) {
         if (message.outgoing || app.inForeground) return
-        val messenger = app.messenger
-        val isGroup = conversationId.startsWith("g:")
-        val title = if (isGroup) {
-            messenger.groups().firstOrNull { it.idHex == conversationId.removePrefix("g:") }?.name ?: "Grupo"
-        } else {
-            messenger.contact(conversationId)?.alias ?: "NEXUS"
-        }
-        val body = if (isGroup) "${messenger.contact(message.senderId)?.alias ?: "?"}: ${message.text}" else message.text
+        // Phase 5A: generic notification always — no sender, group or content,
+        // and a single notification id instead of one per conversation.
         val intent = Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, conversationId)
         val pending = PendingIntent.getActivity(
-            this, conversationId.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val hidden = Notification.Builder(this, CHANNEL_MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("NEXUS").setContentText("Mensaje nuevo").build()
+            .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("NEXUS").setContentText("Nuevo mensaje en Nexus").build()
         val notification = Notification.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(title)
-            .setContentText(body.take(200))
+            .setContentTitle("NEXUS")
+            .setContentText("Nuevo mensaje en Nexus")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(hidden)
             .setContentIntent(pending)
             .setAutoCancel(true)
             .build()
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(conversationId.hashCode(), notification)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(MESSAGE_ID, notification)
     }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
@@ -106,6 +100,7 @@ class NexusService : Service(), MessengerListener {
         private const val CHANNEL_SERVICE = "nexus_service"
         private const val CHANNEL_MESSAGES = "nexus_messages"
         private const val SERVICE_ID = 1
+        private const val MESSAGE_ID = 2
 
         fun start(context: Context) {
             val intent = Intent(context, NexusService::class.java)

@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -39,7 +40,8 @@ class MeshNode(
     @Volatile var relaying = false
 
     private class Entry(val id: ByteArray, val tag: ByteArray, val blob: ByteArray, val expiresAt: Long, val hops: Int, val own: Boolean)
-    private class Record(val tag: ByteArray, val id: ByteArray, val ttlSeconds: Int, val hops: Int)
+    /** Inventory record as seen on the wire in v2: salted hashes, never the real tag/id. */
+    private class Record(val tagProof: ByteArray, val ephemeralId: ByteArray, val ttlSeconds: Int, val hops: Int)
 
     private val store = LinkedHashMap<String, Entry>()
     private val seen = LinkedHashMap<String, Long>()
@@ -98,32 +100,40 @@ class MeshNode(
 
     /** The protocol itself. Returns true only if every phase completed. */
     private fun run(input: DataInputStream, output: AsyncWriter): Boolean {
-        output.send(byteArrayOf(HELLO, VERSION, if (relaying) 1 else 0))
-        val hello = receive(input, 16) ?: return false
-        if (hello.size < 3 || hello[0] != HELLO || hello[1] != VERSION) return false
+        // Phase 5C (mesh v2): fresh session salt, no relay-role announcement,
+        // and an inventory of salted hashes instead of real tags/ids. A v1
+        // peer is refused: accepting it would reopen the inventory leak,
+        // since an attacker would simply present as v1.
+        val mySalt = ByteArray(MeshPrivacy.SALT_BYTES).also(SecureRandom()::nextBytes)
+        output.send(byteArrayOf(HELLO, VERSION, 0) + mySalt)
+        val hello = receive(input, 3 + MeshPrivacy.SALT_BYTES) ?: return false
+        if (hello.size < 3 + MeshPrivacy.SALT_BYTES || hello[0] != HELLO || hello[1] != VERSION) return false
+        val peerSalt = hello.copyOfRange(3, 3 + MeshPrivacy.SALT_BYTES)
 
-        // 1. Inventory
-        val shared = synchronized(this) { purge(); store.values.filter { shareable(it) }.sortedByDescending { it.expiresAt }.take(MAX_INVENTORY) }
+        // 1. Inventory (capped and shuffled: no full store, no age order)
+        val shared = synchronized(this) { purge(); store.values.filter { shareable(it) }.shuffled().take(MAX_INVENTORY) }
         val inventory = ByteArrayOutputStream()
         inventory.write(INVENTORY.toInt())
         val now = clock()
         for (e in shared) {
-            inventory.write(e.tag); inventory.write(e.id)
+            inventory.write(MeshPrivacy.tagProof(e.tag, mySalt)); inventory.write(MeshPrivacy.ephemeralId(e.id, mySalt))
             inventory.write(Wire.intBytes(((e.expiresAt - now) / 1000).toInt().coerceAtLeast(1)))
             inventory.write(e.hops)
         }
         output.send(inventory.toByteArray())
         val peerInventory = parseInventory(receive(input, 1 + MAX_INVENTORY * RECORD_BYTES) ?: return false)
 
-        // 2. Request what we lack and may use
+        // 2. Request what we lack and may use. We recognise our own
+        // mailboxes by their salted proof; a relaying node asks blindly
+        // (bounded by MAX_WANT and the per-session store cap) because the
+        // real tag is only revealed with blobs it actually receives.
         val interest = interestTags().map(Wire::hex).toSet()
-        val wanted = synchronized(this) {
-            peerInventory.distinctBy { Wire.hex(it.id) }.filter { r ->
-                val key = Wire.hex(r.id)
-                !store.containsKey(key) && !seen.containsKey(key) && (Wire.hex(r.tag) in interest || (relaying && roomForTag(r.tag)))
-            }.take(MAX_WANT)
-        }
-        output.send(byteArrayOf(WANT) + wanted.fold(ByteArray(0)) { acc, r -> acc + r.id })
+        val interestProofs = interestTags().map { Wire.hex(MeshPrivacy.tagProof(it, peerSalt)) }.toSet()
+        val wanted = peerInventory.distinctBy { Wire.hex(it.ephemeralId) }
+            .filter { r -> Wire.hex(r.tagProof) in interestProofs || relaying }
+            .sortedByDescending { Wire.hex(it.tagProof) in interestProofs }
+            .take(MAX_WANT)
+        output.send(byteArrayOf(WANT) + wanted.fold(ByteArray(0)) { acc, r -> acc + r.ephemeralId })
         val peerWant = receive(input, 1 + MAX_WANT * 8) ?: return false
         if (peerWant.isEmpty() || peerWant[0] != WANT || (peerWant.size - 1) % 8 != 0) return false
 
@@ -132,10 +142,11 @@ class MeshNode(
         var budget = MAX_SESSION_BYTES
         synchronized(this) {
             val asked = HashSet<String>()
+            val byEphemeral = shared.associateBy { Wire.hex(MeshPrivacy.ephemeralId(it.id, mySalt)) }
             for (i in 1 until minOf(peerWant.size, 1 + 8 * MAX_WANT) step 8) {
                 val key = Wire.hex(peerWant.copyOfRange(i, i + 8))
                 if (!asked.add(key)) continue
-                val e = store[key] ?: continue
+                val e = byEphemeral[key] ?: continue
                 if (!shareable(e) || e.blob.size > budget) continue
                 budget -= e.blob.size
                 outgoing += Wire.concat(e.tag, Wire.intBytes(((e.expiresAt - clock()) / 1000).toInt().coerceAtLeast(1)), byteArrayOf(e.hops.toByte()), e.blob)
@@ -146,7 +157,7 @@ class MeshNode(
         // 4. Receive
         val blobs = receive(input, MAX_SESSION_BYTES + 64 * 1024) ?: return false
         if (blobs.isEmpty() || blobs[0] != BLOBS) return false
-        val wantedKeys = wanted.map { Wire.hex(it.id) }.toSet()
+        val wantedEphemeral = wanted.map { Wire.hex(it.ephemeralId) }.toSet()
         var received = 0
         var stored = 0
         for (item in Wire.split(blobs.copyOfRange(1, blobs.size))) {
@@ -158,7 +169,10 @@ class MeshNode(
             if (received > MAX_SESSION_BYTES) break
             val id = idOf(f[0], blob) // binds tag and content: a relabelled copy is a different message
             val key = Wire.hex(id)
-            if (key !in wantedKeys) continue
+            // The blob must be the one advertised under this ephemeral id;
+            // anything else (including relabelled copies) is ignored.
+            if (Wire.hex(MeshPrivacy.ephemeralId(id, peerSalt)) !in wantedEphemeral) continue
+            if (synchronized(this) { store.containsKey(key) || seen.containsKey(key) }) continue
             val tagHex = Wire.hex(f[0])
             val ttl = Wire.toInt(f[1]).coerceIn(1, MAX_TTL_SECONDS)
             val hops = f[2][0].toInt() and 0xff
@@ -171,10 +185,6 @@ class MeshNode(
         }
         output.send(byteArrayOf(BYE))
         return true
-    }
-
-    private fun roomForTag(tag: ByteArray): Boolean = synchronized(this) {
-        store.values.count { !it.own && it.tag.contentEquals(tag) } < MAX_RELAYED_PER_TAG
     }
 
     @Synchronized private fun shareable(e: Entry) = e.own || (relaying && e.hops < MAX_HOPS)
@@ -230,13 +240,13 @@ class MeshNode(
     private fun receive(input: DataInputStream, max: Int): ByteArray? = Frames.read(input, max)
 
     companion object {
-        const val VERSION: Byte = 1
+        const val VERSION: Byte = 2
         const val MAX_HOPS = 8
         const val MAX_TTL_SECONDS = 24 * 3600
         const val MAX_BLOB_BYTES = 128 * 1024
         const val MAX_SESSION_BYTES = 2 * 1024 * 1024
-        private const val MAX_INVENTORY = 512
-        private const val MAX_WANT = 256
+        private const val MAX_INVENTORY = 128
+        private const val MAX_WANT = 128
         private const val MAX_OWN_BLOBS = 1024
         const val MAX_STORED_PER_SESSION = 64
         const val MAX_RELAYED_PER_TAG = 32

@@ -22,7 +22,9 @@ import org.nexus.p2p.app.input
 import org.nexus.p2p.app.label
 import org.nexus.p2p.app.nexus
 import org.nexus.p2p.app.row
+import org.nexus.p2p.app.secureWindow
 import org.nexus.p2p.app.share
+import org.nexus.p2p.app.showSecure
 import org.nexus.p2p.app.toast
 import org.nexus.p2p.messaging.Messenger
 import org.nexus.p2p.messaging.MessengerListener
@@ -37,6 +39,7 @@ class MainActivity : Activity(), MessengerListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        secureWindow()
         val root = column()
         root.applySystemInsets()
         root.addView(label("NEXUS", 26f))
@@ -60,7 +63,7 @@ class MainActivity : Activity(), MessengerListener {
                     .setMessage("Te han añadido a este grupo. No verás ni enviarás mensajes hasta aceptarlo.")
                     .setPositiveButton("Aceptar") { _, _ -> messenger?.acceptGroup(hex); refresh() }
                     .setNegativeButton("Rechazar") { _, _ -> messenger?.declineGroup(hex); refresh() }
-                    .setNeutralButton("Ahora no", null).show()
+                    .setNeutralButton("Ahora no", null).showSecure()
             } else {
                 startActivity(Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, conv))
             }
@@ -91,9 +94,9 @@ class MainActivity : Activity(), MessengerListener {
     private fun showLastCrash() {
         val text = nexus.takeLastCrash() ?: return
         AlertDialog.Builder(this).setTitle("La última vez NEXUS se cerró")
-            .setMessage(text.take(1500))
+            .setMessage(text.take(1500) + "\nSolo se guardan la hora y el tipo de error, sin contenido.")
             .setPositiveButton("Copiar") { _, _ -> copyToClipboard("error", text) }
-            .setNegativeButton("Cerrar", null).show()
+            .setNegativeButton("Cerrar", null).showSecure()
     }
 
     override fun onResume() {
@@ -137,8 +140,8 @@ class MainActivity : Activity(), MessengerListener {
         for (g in m.pendingGroups()) items += Row("⏳ Invitación: ${g.name} (toca para aceptar o rechazar)", "p:${g.idHex}")
         for (g in m.groups()) items += Row("👥 ${g.name}  (${m.conversation("g:${g.idHex}").size})", "g:${g.idHex}")
         for (c in m.contacts()) {
-            val last = m.conversation(c.id).lastOrNull()?.text?.take(40) ?: "sin mensajes"
-            items += Row("${c.alias}${if (c.verified) " ✓" else ""}${if (c.card.isLegacy) " (tarjeta antigua)" else ""}\n$last", c.id)
+            // Phase 5A: no last-message preview in the main list.
+            items += Row("${c.alias}${if (c.verified) " ✓" else ""}${if (c.card.isLegacy) " (tarjeta antigua)" else ""}", c.id)
         }
         rows = items
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items.map { it.title })
@@ -155,7 +158,7 @@ class MainActivity : Activity(), MessengerListener {
         AlertDialog.Builder(this).setTitle("Mi tarjeta").setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton("Mostrar QR") { _, _ -> showMyQr() }
             .setNeutralButton("Compartir") { _, _ -> share(text) }
-            .setNegativeButton("Copiar") { _, _ -> copyToClipboard("tarjeta", text) }.show()
+            .setNegativeButton("Copiar") { _, _ -> copyToClipboard("tarjeta", text) }.showSecure()
     }
 
     private fun showMyQr() {
@@ -171,14 +174,21 @@ class MainActivity : Activity(), MessengerListener {
         box.addView(image)
         box.addView(label("Tu contacto debe abrir NEXUS → Añadir → Escanear QR. Sube el brillo y acércalo: es un QR denso porque lleva claves post-cuánticas.", 12f))
         AlertDialog.Builder(this).setTitle("Mi QR").setView(android.widget.ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Cerrar", null).show()
+            .setPositiveButton("Cerrar", null).showSecure()
     }
 
     private fun addContact() {
         val m = messenger ?: return
-        val pasted = clipboardText().trim()
-        val field = input("O pega aquí la tarjeta (nexus2:…)", pasted.takeIf { it.startsWith("nexus", true) } ?: "", 4)
-        AlertDialog.Builder(this).setTitle("Añadir contacto").setView(field)
+        // Phase 5A: the clipboard is read only after tapping "Pegar tarjeta".
+        val field = input("O pega aquí la tarjeta (nexus2:…)", "", 4)
+        val box = column()
+        box.addView(field)
+        box.addView(button("Pegar tarjeta") {
+            val pasted = clipboardText().trim()
+            if (pasted.startsWith("nexus", true)) field.setText(pasted)
+            else toast("No hay una tarjeta Nexus en el portapapeles")
+        })
+        AlertDialog.Builder(this).setTitle("Añadir contacto").setView(box)
             .setPositiveButton("Añadir") { _, _ -> addFromText(field.text.toString()) }
             .setNeutralButton("Escanear QR") { _, _ ->
                 IntentIntegrator(this)
@@ -187,7 +197,7 @@ class MainActivity : Activity(), MessengerListener {
                     .setOrientationLocked(false)
                     .initiateScan()
             }
-            .setNegativeButton("Cancelar", null).show()
+            .setNegativeButton("Cancelar", null).showSecure()
     }
 
     private fun addFromText(text: String, allowPrivateAddresses: Boolean = false) {
@@ -197,7 +207,7 @@ class MainActivity : Activity(), MessengerListener {
             AlertDialog.Builder(this).setTitle("Añadido: ${c.alias}")
                 .setMessage("Compara su huella con la que ve en su móvil:\n\n${m.contactFingerprint(c.id)}\n\nPara que él también te añada, enséñale tu QR.")
                 .setPositiveButton("Mostrar mi QR") { _, _ -> showMyQr() }
-                .setNegativeButton("Luego", null).show()
+                .setNegativeButton("Luego", null).showSecure()
         } catch (e: Exception) {
             val message = e.message ?: ""
             if (message.startsWith("PRIVATE_ADDRESSES:")) {
@@ -205,7 +215,7 @@ class MainActivity : Activity(), MessengerListener {
                 AlertDialog.Builder(this).setTitle("Direcciones locales en la tarjeta")
                     .setMessage("Esta tarjeta apunta a direcciones de tu red local o del propio móvil:\n\n$addresses\n\nSolo acéptalas si tu contacto está en tu misma red y te la ha pasado él.")
                     .setPositiveButton("Aceptar") { _, _ -> addFromText(text, allowPrivateAddresses = true) }
-                    .setNegativeButton("Cancelar", null).show()
+                    .setNegativeButton("Cancelar", null).showSecure()
             } else toast("Tarjeta no válida: $message")
         }
     }
@@ -231,6 +241,6 @@ class MainActivity : Activity(), MessengerListener {
                 if (ids.isEmpty()) toast("Elige al menos un miembro")
                 else try { m.createGroup(name.text.toString(), ids) } catch (e: Exception) { toast("Error: ${e.message}") }
             }
-            .setNegativeButton("Cancelar", null).show()
+            .setNegativeButton("Cancelar", null).showSecure()
     }
 }

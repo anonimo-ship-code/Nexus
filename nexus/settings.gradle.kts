@@ -15,5 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "NEXUS"
-include(":app")
-
+include(":app", ":core", ":desktop-cli", ":desktop-gui")

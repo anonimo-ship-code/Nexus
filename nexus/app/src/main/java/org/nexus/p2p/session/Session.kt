@@ -10,6 +10,7 @@ import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.Hkdf
 import org.nexus.p2p.security.KalynaGcm
 import org.nexus.p2p.security.MlKem1024
+import org.nexus.p2p.security.PaddingPolicy
 import org.nexus.p2p.security.Wire
 
 class OpenedMessage(val messageId: ByteArray, val counter: Long, val plaintext: ByteArray)
@@ -344,7 +345,10 @@ class Session internal constructor(
         val header = header(sessionId, messageId, state.counter, now + ttlMillis)
         val messageKey = deriveMessageKey(state.key)
         try {
-            val packet = KalynaGcm.encrypt(messageKey, padAad(header), plaintext)
+            val packet = KalynaGcm.encrypt(
+                messageKey, padAad(header), plaintext,
+                padBucketBytes = PaddingPolicy.bucketFor(plaintext.size)
+            )
             val next = deriveNextChain(state.key)
             state.key.fill(0)
             state.key = next

@@ -1,5 +1,6 @@
 package org.nexus.p2p.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -44,6 +45,7 @@ internal fun Context.button(text: String, onClick: () -> Unit): Button = Button(
     setOnClickListener { onClick() }
 }
 
+@SuppressLint("WrongConstant")
 internal fun Context.input(hint: String, value: String = "", lines: Int = 1): EditText = EditText(this).apply {
     this.hint = hint
     setText(value)
@@ -68,7 +70,7 @@ internal fun Context.passwordInput(hint: String): EditText = EditText(this).appl
     this.hint = hint
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-    androidx.core.view.ViewCompat.setImportantForAutofill(this, androidx.core.view.ViewCompat.IMPORTANT_FOR_AUTOFILL_NO)
+    androidx.core.view.ViewCompat.setImportantForAutofill(this, 2)
     isSaveEnabled = false
 }
 

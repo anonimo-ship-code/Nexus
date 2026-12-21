@@ -45,6 +45,11 @@
         <activity
             android:name=".app.SettingsActivity"
             android:exported="false" />
+        <activity
+            android:name=".app.LockActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:launchMode="singleTop" />
 
         <service
             android:name=".NexusService"

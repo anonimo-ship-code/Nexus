@@ -8,6 +8,7 @@ import android.widget.ArrayAdapter
 import android.widget.ListView
 import android.widget.TextView
 import org.nexus.p2p.messaging.ChatMessage
+import org.nexus.p2p.messaging.HistoryWindow
 import org.nexus.p2p.messaging.Messenger
 import org.nexus.p2p.messaging.MessageStatus
 import org.nexus.p2p.messaging.MessengerListener
@@ -105,7 +106,7 @@ class ChatActivity : Activity(), MessengerListener {
         } else {
             messenger.contact(conversation)?.let { "${it.alias}${if (it.verified) " ✓ verificado" else ""}" } ?: "Contacto"
         }
-        val lines = messenger.conversation(conversation).map {
+        val lines = HistoryWindow.latest(messenger.conversation(conversation)).map {
             val who = if (it.outgoing) "Yo" else nameOf(it.senderId)
             "$who: ${it.text}${if (it.outgoing) mark(it.status) else ""}"
         }

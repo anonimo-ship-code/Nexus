@@ -68,7 +68,7 @@ internal fun Context.passwordInput(hint: String): EditText = EditText(this).appl
     this.hint = hint
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    if (Build.VERSION.SDK_INT >= 26) { importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO }
     isSaveEnabled = false
 }
 

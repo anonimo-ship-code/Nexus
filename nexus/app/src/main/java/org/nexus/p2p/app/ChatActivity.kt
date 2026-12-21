@@ -14,6 +14,7 @@ import org.nexus.p2p.messaging.MessengerListener
 
 class ChatActivity : Activity(), MessengerListener {
     private lateinit var messenger: Messenger
+    private var lockDeferred = false
     private lateinit var conversation: String
     private lateinit var list: ListView
     private lateinit var header: TextView
@@ -22,6 +23,13 @@ class ChatActivity : Activity(), MessengerListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureWindow()
+        // Phase 5B: also covers entry from the (generic) notification.
+        if (AppLock.shouldLock(this)) {
+            lockDeferred = true
+            setContentView(label("Nexus bloqueado", 22f))
+            AppLock.showLock(this)
+            return
+        }
         messenger = nexus.messenger
         conversation = intent.getStringExtra(EXTRA_CONVERSATION) ?: run { finish(); return }
 
@@ -60,6 +68,11 @@ class ChatActivity : Activity(), MessengerListener {
 
     override fun onResume() {
         super.onResume()
+        if (lockDeferred) {
+            if (AppLock.shouldLock(this)) AppLock.showLock(this) else recreate()
+            return
+        }
+        if (AppLock.shouldLock(this)) { AppLock.showLock(this); return }
         nexus.addListener(this)
         refresh()
     }

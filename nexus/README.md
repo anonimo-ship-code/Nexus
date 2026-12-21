@@ -9,7 +9,7 @@ Mensajería P2P para Android: libre, sin publicidad, sin telemetría y sin telé
 Android Studio (o JDK 17+ y Android SDK 35):
 
 ```
-./gradlew testDebugUnitTest   # 105 tests JVM: cripto, sesiones, relé, malla, grupos, copias
+./gradlew testDebugUnitTest   # 111 tests JVM: cripto, sesiones, relé, malla, grupos, copias
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ```
 

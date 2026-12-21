@@ -45,7 +45,6 @@ internal fun Context.button(text: String, onClick: () -> Unit): Button = Button(
     setOnClickListener { onClick() }
 }
 
-@SuppressLint("WrongConstant")
 internal fun Context.input(hint: String, value: String = "", lines: Int = 1): EditText = EditText(this).apply {
     this.hint = hint
     setText(value)
@@ -66,6 +65,7 @@ internal fun AlertDialog.Builder.showSecure(): AlertDialog {
 }
 
 /** Password / recovery-phrase field: masked, no suggestions, no autofill, not saved in view state. */
+@SuppressLint("WrongConstant")
 internal fun Context.passwordInput(hint: String): EditText = EditText(this).apply {
     this.hint = hint
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or

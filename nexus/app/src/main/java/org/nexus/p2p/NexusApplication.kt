@@ -45,6 +45,16 @@ class NexusApplication : Application() {
         get() = getSharedPreferences("nexus", Context.MODE_PRIVATE).getBoolean("mesh_asked", false)
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("mesh_asked", value).apply() }
 
+    /**
+     * Phase 5C: publishing the LAN address in the contact card is opt-in
+     * (off by default). The card still carries relays and any public
+     * addresses configured in Settings; turning this on restores direct
+     * LAN delivery at the cost of revealing the local IP to card holders.
+     */
+    var publishLocalAddresses: Boolean
+        get() = getSharedPreferences("nexus", Context.MODE_PRIVATE).getBoolean("publish_local", false)
+        set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("publish_local", value).apply() }
+
     /** Mesh store-and-forward node shared by the Bluetooth transport and the messenger. */
     val mesh: MeshNode by lazy { MeshNode({ messenger.interestTags() }, { messenger.handleFrame(it).consumed }) }
 
@@ -122,7 +132,8 @@ class NexusApplication : Application() {
     /** Opens the encrypted vault on first use. Throws if the vault cannot be decrypted. */
     val messenger: Messenger by lazy {
         val key = AndroidKeystoreMasterKey(this).load()
-        Messenger(Vault(File(filesDir, "nexus.vault"), key), ::localHosts).also { it.listener = fanOut }
+        Messenger(Vault(File(filesDir, "nexus.vault"), key), { if (publishLocalAddresses) localHosts() else emptyList() })
+            .also { it.listener = fanOut }
     }
 
     private var relay: RelayServer? = null
@@ -131,6 +142,17 @@ class NexusApplication : Application() {
     fun setRelayEnabled(enabled: Boolean, port: Int = 9000) {
         if (enabled && relay == null) relay = RelayServer(port, File(filesDir, "relay")).also { it.start() }
         if (!enabled) { relay?.stop(); relay = null }
+    }
+
+    /** Phase 5C: bytes stored for others by our relay (0 if never used). */
+    fun relayStorageBytes(): Long = try {
+        File(filesDir, "relay").listFiles()?.sumOf { it.length() } ?: 0L
+    } catch (_: Exception) { 0L }
+
+    /** Phase 5C: drops every blob our relay carries for others. */
+    fun purgeRelayStore() {
+        relay?.purge()
+        try { File(filesDir, "relay").listFiles()?.forEach { if (it.name.endsWith(".blob")) it.delete() } } catch (_: Exception) { }
     }
 
     private fun localHosts(): List<String> = try {

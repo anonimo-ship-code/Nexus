@@ -165,7 +165,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         if (previous != null && now - previous < RESYNC_MILLIS + (device.address.hashCode() and 0x7fff) % 30_000L) return
         if (!slots.tryAcquire()) return
         lastSync[device.address] = now
-        if (lastSync.size > 256) lastSync.entries.removeIf { now - it.value > 10 * 60_000L } // addresses rotate: do not grow forever
+        if (lastSync.size > 256) lastSync.entries.iterator().let { iter -> while (iter.hasNext()) { if (now - iter.next().value > 10 * 60_000L) iter.remove() } } // addresses rotate: do not grow forever
         pool.execute {
             try {
                 val socket = device.createInsecureL2capChannel(psm)

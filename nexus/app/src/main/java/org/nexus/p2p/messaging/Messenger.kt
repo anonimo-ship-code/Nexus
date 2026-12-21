@@ -913,7 +913,8 @@ class Messenger(
         worker = Thread({
             while (running) {
                 try { flush(); poll() } catch (_: Exception) { }
-                synchronized(lock) { if (!wake && running) try { lock.wait(3000) } catch (_: InterruptedException) { }; wake = false }
+                // Phase 5C: jittered poll cadence, no fixed 3 s fingerprint.
+                synchronized(lock) { if (!wake && running) try { lock.wait(PollPolicy.nextDelayMillis(random.nextDouble())) } catch (_: InterruptedException) { }; wake = false }
             }
         }, "nexus-worker").apply { isDaemon = true; start() }
     }
@@ -1022,7 +1023,9 @@ class Messenger(
             val boxes = sessions.values.flatMap { it.session.tagsToMe() }.map { it to false } + (inbox to true)
             PollContext(relayAddresses(), boxes, identity.signingPublicKey, identity::sign)
         }
-        for (relay in relays) for ((tag, inbox) in mailboxes) {
+        // Phase 5C: shuffled order so relays cannot link mailboxes by a
+        // fixed polling sequence from the same client.
+        for (relay in relays.shuffled(random)) for ((tag, inbox) in mailboxes.shuffled(random)) {
             val claimExpiry = clock() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
             if (!RelayClient.claim(relay, tag, inbox, owner, claimExpiry, signer)) continue
             var cursor = 0L

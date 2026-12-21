@@ -3,11 +3,16 @@ package org.nexus.p2p.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PersistableBundle
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.WindowManager
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
@@ -45,10 +50,52 @@ internal fun Context.input(hint: String, value: String = "", lines: Int = 1): Ed
     if (lines > 1) { minLines = lines; gravity = android.view.Gravity.TOP }
 }
 
+/** Phase 5A: no screenshots and no content in the recents thumbnail. */
+internal fun Activity.secureWindow() {
+    window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+}
+
+/** Dialogs have their own window: FLAG_SECURE on the activity is not enough. */
+internal fun AlertDialog.Builder.showSecure(): AlertDialog {
+    val dialog = create()
+    dialog.window?.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+    dialog.show()
+    return dialog
+}
+
+/** Password / recovery-phrase field: masked, no suggestions, no autofill, not saved in view state. */
+internal fun Context.passwordInput(hint: String): EditText = EditText(this).apply {
+    this.hint = hint
+    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
+        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    isSaveEnabled = false
+}
+
+/** Explicit show/hide toggle for a [passwordInput] field. */
+internal fun Context.passwordToggle(field: EditText): Button {
+    lateinit var toggle: Button
+    toggle = button("Mostrar") {
+        val shown = field.transformationMethod == null
+        field.transformationMethod = if (shown) PasswordTransformationMethod.getInstance() else null
+        toggle.text = if (shown) "Mostrar" else "Ocultar"
+        field.setSelection(field.text.length)
+    }
+    return toggle
+}
+
 internal fun Context.toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
 internal fun Context.copyToClipboard(label: String, text: String) {
-    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+    // Phase 5A: card / crash clips are sensitive; on Android 13+ the system
+    // hides their preview. This does not stop foreground apps reading them.
+    val clip = ClipData.newPlainText(label, text)
+    if (Build.VERSION.SDK_INT >= 33) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
     toast("Copiado")
 }
 
@@ -65,7 +112,7 @@ internal fun Activity.clipboardText(): String {
 
 internal fun Activity.ask(title: String, view: View, positive: String, onOk: () -> Unit) {
     AlertDialog.Builder(this).setTitle(title).setView(view)
-        .setPositiveButton(positive) { _, _ -> onOk() }.setNegativeButton("Cancelar", null).show()
+        .setPositiveButton(positive) { _, _ -> onOk() }.setNegativeButton("Cancelar", null).showSecure()
 }
 
 /** Keeps content clear of system bars and the keyboard (targetSdk 35 draws edge to edge). */

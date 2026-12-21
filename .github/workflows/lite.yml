@@ -1,0 +1,58 @@
+name: Compilar Nexus Desktop Lite
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop-lite/**'
+      - '.github/workflows/lite.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lite:
+    name: Lite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-latest]
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Compilar y testear núcleo C
+        shell: bash
+        run: |
+          cmake -S desktop-lite -B build-lite -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-lite --config Release
+          cd build-lite && ctest -C Release --output-on-failure
+      - name: Benchmark y tamaños (techos Lite)
+        shell: bash
+        run: |
+          BIN=$(find build-lite -name bench_crypto -o -name bench_crypto.exe | head -1)
+          "$BIN"
+          ls -l "$BIN"
+          python3 - "$BIN" <<'PY'
+          import os,sys
+          size=os.path.getsize(sys.argv[1])
+          print(f"bench binary {size} bytes")
+          assert size <= 1536*1024, "supera techo CLI 1.5 MB"
+          PY
+      - name: i686 pentium3 sin SSE2 (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          for f in desktop-lite/src/*.c; do
+            gcc -m32 -march=pentium3 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
+            clang --target=i686-linux-gnu -march=pentium3 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
+          done
+          if objdump -d /tmp/*.o | grep -E '%xmm|movaps|movups|addpd|mulpd'; then
+            echo "SSE2 detectado"; exit 1
+          fi
+          echo "sin SSE2"
+      - name: RSS del benchmark (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: /usr/bin/time -v ./build-lite/bench_crypto 2>&1 | grep -E 'Maximum resident|ms/op'

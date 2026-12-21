@@ -1,0 +1,224 @@
+package org.nexus.desktop.cli
+
+import java.io.File
+import org.nexus.desktop.DesktopEngine
+import org.nexus.p2p.messaging.ChatMessage
+import org.nexus.p2p.messaging.MessageStatus
+import org.nexus.p2p.relay.RelayServer
+
+/**
+ * Nexus desktop CLI (phase D1). Same protocol and vault format as Android;
+ * a desktop identity is its own identity (it does not clone the phone's).
+ *
+ * Password: NEXUS_PASSWORD env var, else an interactive prompt. Never pass
+ * it as a command-line argument (it would leak into shell history/ps).
+ */
+fun main(args: Array<String>) {
+    val opts = Options.parse(args)
+    if (opts.command == null || opts.command == "help") {
+        printUsage()
+        return
+    }
+    try {
+        when (opts.command) {
+            "relay" -> relay(opts)
+            else -> withEngine(opts) { engine -> run(engine, opts) }
+        }
+    } catch (e: Exception) {
+        System.err.println("Error: ${e.message ?: e.javaClass.simpleName}")
+        kotlin.system.exitProcess(1)
+    }
+}
+
+private fun run(engine: DesktopEngine, opts: Options) {
+    val m = engine.messenger
+    when (opts.command) {
+        "init" -> {
+            val alias = opts.flag("alias")
+            val relays = opts.flag("relays")?.split(",")?.map(String::trim)?.filter(String::isNotEmpty)
+            val s = m.settings()
+            m.updateSettings(alias ?: s.alias, s.listenPort, relays ?: s.relays, s.extraAddresses)
+            println("Identidad lista en ${engine.dataDir}")
+            println("Alias: ${m.settings().alias}")
+            println("Huella: ${m.myFingerprint}")
+            println("Relés: ${m.settings().relays.joinToString().ifEmpty { "(ninguno: añade --relays host:puerto)" }}")
+        }
+        "card" -> println(if (opts.has("qr")) m.myCard().toQrText() else m.myCard().toText())
+        "add-contact" -> {
+            val text = opts.positional.getOrNull(0)
+                ?: opts.flag("file")?.let { File(it).readText() }
+                ?: error("Uso: nexus add-contact <tarjeta> | --file tarjeta.txt")
+            val contact = m.addContact(text)
+            println("Contacto añadido: ${contact.alias} (${contact.id})")
+            println("Huella: ${m.contactFingerprint(contact.id)}")
+            println("Compara la huella por otro canal antes de confiar.")
+        }
+        "contacts" -> {
+            val contacts = m.contacts()
+            if (contacts.isEmpty()) println("(sin contactos)")
+            contacts.forEach {
+                println("${it.id}  ${it.alias}${if (it.verified) "  [verificado]" else ""}")
+            }
+        }
+        "send" -> {
+            val target = opts.positional.getOrNull(0) ?: error("Uso: nexus send <id|alias> <texto>")
+            val text = opts.positional.drop(1).joinToString(" ").ifEmpty { error("Falta el texto.") }
+            val contact = resolve(m, target)
+            engine.start()
+            try {
+                val msg = m.send(contact.id, text)
+                // Give the worker a chance to deposit via relay/direct TCP.
+                val deadline = System.currentTimeMillis() + opts.flag("wait")?.toLongOrNull()?.times(1000)
+                    ?: 15_000L
+                while (System.currentTimeMillis() < deadline) {
+                    val current = m.conversation(contact.id).firstOrNull { it.id == msg.id }
+                    if (current != null && current.status != MessageStatus.QUEUED) break
+                    Thread.sleep(250)
+                }
+                val status = m.conversation(contact.id).firstOrNull { it.id == msg.id }?.status
+                println("Mensaje ${msg.id}: $status")
+                if (status == MessageStatus.QUEUED) {
+                    println("Queda en la cola cifrada; saldrá en el próximo poll/send con red.")
+                }
+            } finally {
+                engine.stop()
+            }
+        }
+        "poll" -> {
+            val seconds = opts.flag("seconds")?.toLongOrNull() ?: 30L
+            val before = snapshot(m)
+            engine.start()
+            try {
+                Thread.sleep(seconds * 1000)
+            } finally {
+                engine.stop()
+            }
+            val fresh = m.contacts().flatMap { c ->
+                m.conversation(c.id)
+                    .filter { !it.outgoing && it.id !in (before[c.id] ?: emptySet()) }
+                    .map { c.alias to it }
+            }
+            if (fresh.isEmpty()) println("(sin mensajes nuevos)")
+            fresh.sortedBy { it.second.timestamp }.forEach { (alias, msg) ->
+                println("[$alias] ${msg.text}")
+            }
+        }
+        "history" -> {
+            val target = opts.positional.getOrNull(0) ?: error("Uso: nexus history <id|alias>")
+            val contact = resolve(m, target)
+            m.conversation(contact.id).forEach { printMessage(contact.alias, it) }
+            m.markRead(contact.id)
+        }
+        else -> {
+            printUsage()
+            error("Comando desconocido: ${opts.command}")
+        }
+    }
+}
+
+private fun relay(opts: Options) {
+    val port = opts.flag("port")?.toIntOrNull() ?: 9000
+    val dir = File(opts.flag("dir") ?: "nexus-relay-data")
+    val server = RelayServer(port, dir)
+    server.start()
+    println("Relé Nexus escuchando en el puerto $port (datos en $dir). Ctrl+C para parar.")
+    Runtime.getRuntime().addShutdownHook(Thread { server.stop() })
+    Object().apply { synchronized(this) { wait() } }
+}
+
+private fun snapshot(m: org.nexus.p2p.messaging.Messenger): Map<String, Set<String>> =
+    m.contacts().associate { c -> c.id to m.conversation(c.id).map { it.id }.toSet() }
+
+private fun resolve(m: org.nexus.p2p.messaging.Messenger, target: String) =
+    m.contacts().firstOrNull { it.id == target || it.id.startsWith(target) || it.alias == target }
+        ?: error("Contacto no encontrado: $target (mira «nexus contacts»)")
+
+private fun printMessage(alias: String, msg: ChatMessage) {
+    val who = if (msg.outgoing) "yo" else alias
+    println("[$who] ${msg.text}  (${msg.status})")
+}
+
+private fun withEngine(opts: Options, block: (DesktopEngine) -> Unit) {
+    val dataDir = opts.flag("data")?.let(::File) ?: DesktopEngine.defaultDataDir()
+    val isNew = !DesktopEngine.exists(dataDir)
+    if (isNew && opts.command != "init") {
+        error("No hay identidad en $dataDir. Crea una con: nexus init --alias TuNombre --relays host:puerto")
+    }
+    val password = readPassword(if (isNew) "Contraseña nueva para el vault: " else "Contraseña: ")
+    if (isNew) {
+        val again = readPassword("Repite la contraseña: ")
+        if (!password.contentEquals(again)) error("Las contraseñas no coinciden.")
+        again.fill(' ')
+    }
+    try {
+        block(DesktopEngine.open(dataDir, password, publishLocalAddresses = opts.has("publish-local")))
+    } finally {
+        password.fill(' ')
+    }
+}
+
+private fun readPassword(prompt: String): CharArray {
+    System.getenv("NEXUS_PASSWORD")?.takeIf { it.isNotEmpty() }?.let { return it.toCharArray() }
+    val console = System.console()
+    if (console != null) return console.readPassword(prompt) ?: error("Sin contraseña.")
+    System.err.print(prompt)
+    return readlnOrNull()?.toCharArray() ?: error("Sin contraseña.")
+}
+
+private class Options(
+    val command: String?,
+    val positional: List<String>,
+    private val flags: Map<String, String?>
+) {
+    fun flag(name: String): String? = flags[name]
+    fun has(name: String): Boolean = flags.containsKey(name)
+
+    companion object {
+        fun parse(args: Array<String>): Options {
+            var command: String? = null
+            val positional = mutableListOf<String>()
+            val flags = mutableMapOf<String, String?>()
+            var i = 0
+            while (i < args.size) {
+                val a = args[i]
+                when {
+                    a.startsWith("--") -> {
+                        val name = a.removePrefix("--")
+                        val next = args.getOrNull(i + 1)
+                        if (next != null && !next.startsWith("--") && name in VALUE_FLAGS) {
+                            flags[name] = next; i++
+                        } else flags[name] = null
+                    }
+                    command == null -> command = a
+                    else -> positional += a
+                }
+                i++
+            }
+            return Options(command, positional, flags)
+        }
+
+        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir")
+    }
+}
+
+private fun printUsage() {
+    println(
+        """
+        Nexus Desktop CLI (D1) — compatible con Nexus Android (tarjeta v2, sealed sender)
+
+        Uso: nexus [--data carpeta] <comando> [opciones]
+          init --alias Nombre --relays host:puerto[,host2:puerto]   crear/abrir identidad
+          card [--qr]                                               tu tarjeta (texto o QR)
+          add-contact <tarjeta> | --file tarjeta.txt                añadir contacto
+          contacts                                                  listar contactos
+          send <id|alias> <texto> [--wait segundos]                 enviar (relé/TCP)
+          poll [--seconds 30]                                       recibir mensajes nuevos
+          history <id|alias>                                        historial local
+          relay [--port 9000] [--dir carpeta]                       ejecutar un relé
+
+        Contraseña: variable NEXUS_PASSWORD o prompt interactivo (nunca como argumento).
+        Datos: ~/.nexus-desktop (o --data). --publish-local publica tu IP LAN en la
+        tarjeta (desactivado por defecto, como en Android).
+        """.trimIndent()
+    )
+}

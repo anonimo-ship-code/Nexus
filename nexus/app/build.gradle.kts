@@ -14,6 +14,7 @@ val nexusReleaseSigningConfigured =
     nexusReleaseKeyPassword != null
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // Low-level API: used directly, without registering/replacing Android's provider.
     implementation("org.bouncycastle:bcprov-jdk18on:1.86")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (CaptureActivity) + ZXing core (QR encode)
@@ -36,9 +37,9 @@ android {
 
     defaultConfig {
         applicationId = "org.nexus.p2p"
-        minSdk = 26
+        minSdk = 23
         targetSdk = 35
-        versionCode = 13
+        versionCode = 15
         versionName = "0.13.0-phase5d"
     }
 
@@ -55,7 +56,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             if (nexusReleaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
@@ -72,6 +74,7 @@ android {
     }
 
     compileOptions {
+        coreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }

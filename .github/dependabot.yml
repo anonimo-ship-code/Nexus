@@ -1,0 +1,18 @@
+# Phase 6: keep pinned actions and Gradle dependencies fresh via PRs.
+# Nothing auto-merges: every bump is reviewed and CI must pass.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+  - package-ecosystem: "gradle"
+    directory: "/nexus"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"

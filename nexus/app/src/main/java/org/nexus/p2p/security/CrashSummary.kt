@@ -3,16 +3,16 @@ package org.nexus.p2p.security
 import java.time.Instant
 
 /**
- * Minimized crash record (phase 5A): only the time and the error class.
- * The API deliberately accepts no message and no stack trace, so message
- * content, aliases, addresses or secrets can never end up in the plain
- * text crash file. Pure JVM logic, unit-tested without Android.
+ * Registro de crash minimizado (fase 5A): solo la hora i la clase del error.
+ * La API a proposito no acepta ni mensaje ni stack trace, asi k el contenido de
+ * los mensajes, alias, direcciones ni secretos no pueden acabar nunca en el archivo
+ * de crash en texto plano. Logica pura de JVM, testeada sin Android.
  */
 object CrashSummary {
     fun format(epochMillis: Long, errorClass: String): String =
         "time=${Instant.ofEpochMilli(epochMillis)}\nerror=${sanitize(errorClass)}\n"
 
-    /** True only for records written by [format]; anything else is legacy. */
+    /** True solo para registros escritos por [format]; cualquier otra cosa es legacy. */
     fun isMinimized(text: String): Boolean {
         val lines = text.split("\n")
         if (lines.size != 3 || lines[2].isNotEmpty()) return false

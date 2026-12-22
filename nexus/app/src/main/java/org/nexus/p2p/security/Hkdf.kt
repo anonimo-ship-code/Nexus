@@ -5,7 +5,7 @@ import org.bouncycastle.crypto.digests.SHA512Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
 import org.bouncycastle.crypto.params.HKDFParameters
 
-/** HKDF (RFC 5869). NEXUS always uses SHA-512; the digest is a parameter only so the RFC vectors can be tested. */
+/** HKDF (RFC 5869). NEXUS usa siempre SHA-512; el digest es un parametro solo para poder testear los vectores del RFC. */
 object Hkdf {
     fun sha512(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray =
         derive(SHA512Digest(), ikm, salt, info, length)

@@ -29,6 +29,13 @@ import org.nexus.p2p.transport.RelayClient
  * Al apagarlo se publica LIBERA de cada parte guardada, se borran las partes
  * i se retira el anuncio con uno de cuota cero, para k la reparacion actue
  * ya i nadie mas ofrezca a este movil.
+ *
+ * Fase 7G, escala i endurecimiento, sin cambiar el protocolo: limites por
+ * rele (host:puerto) en sondeo, gossip i retos, antigüedad del dueño de la
+ * copia al aceptar partes nuevas, i salud de la red calculada en local sin
+ * telemetria. Un nodo 7F i uno 7G se entienden igual k antes: no ay campos
+ * nuevos en los sobres ni en la tabla, i el rechazo por antigüedad reusa el
+ * motivo SIN_CUOTA k el dueño 7F ya sabe leer.
  */
 
 /** Lo k el sistema dice de la red i la bateria, sin tocar Android aki. */
@@ -98,6 +105,68 @@ object DecisionesCopias {
     fun puedeLatir(ajustes: AjustesCopias, entorno: EntornoCopias): Boolean = true
 }
 
+/**
+ * Topes 7G por rele, en clave actividad|host:puerto. La IP de verdad no se
+ * mira: resolver el nombre costaria trafico i no daria nada, el origen
+ * observable desde aki es el rele anunciado. Cada actividad tiene su cubo
+ * para k una rafaga de gossip no deje sin sondeo al buzon ni al reves.
+ *
+ * Los topes dejan pasar el ritmo normal de la 7F con margen, i solo cortan
+ * bucles o abusos: sondeo de buzon cada 15 minutos son 4 a la hora, tope 8;
+ * semilla i gossip van cada 6 horas (3 voluntarios por pasada), tope 12 a
+ * la hora por rele contando tambien crear, completar i restaurar a mano;
+ * recoger respuestas de gossip va con el sondeo de 15 minutos, tope 24 a la
+ * hora; retos ay como mucho 12 al dia en total, tope 12 al dia por rele.
+ * Colocar i restaurar a peticion del usuario no se limitan aki, k eso es
+ * accion suya i ya tiene sus propios topes en colocador i restaurador. La
+ * recogida de respuestas tardias de colocador, restaurador i vigilante
+ * tampoco lleva limite por rele todavia: el rele de cada buzon temporal
+ * vive dentro de esas clases, fuera de este archivo, i su ritmo ya es el
+ * sondeo de 15 minutos de la 7F.
+ */
+object LimitesCopias7G {
+    const val HORA_MS = 3600_000L
+    const val DIA_MS = 24L * 3600 * 1000
+    const val SONDEO_MAX_HORA = 8
+    const val GOSSIP_MAX_HORA = 12
+    const val GOSSIP_RESPUESTAS_MAX_HORA = 24
+    const val RETOS_MAX_DIA = 12
+
+    /** Clave del limitador: actividad i rele host:puerto normalizado. */
+    fun clave(actividad: String, rele: String): String =
+        actividad + "|" + rele.trim().lowercase()
+}
+
+/**
+ * Puerta de antigüedad al aceptar partes: de un dueño de copia recien visto
+ * se aceptan pocas partes nuevas de golpe, i el grifo se abre con los dias
+ * k lleva su manifiesto en nuestra tabla. No es un tope de lo k se puede
+ * guardar en total de esa copia, es el ritmo de entrada: tantas partes
+ * nuevas por ventana de un dia como diga la antigüedad. Asi crear
+ * identidades a saco para llenar moviles ajenos o quedarse con una copia
+ * sale mas caro, sin cerrar la puerta a quien acaba de llegar: su copia se
+ * coloca entre mas guardianes, o en este mismo guardian en dias siguientes.
+ * Renovar una parte k ya guardamos siempre pasa, k eso no es parte nueva
+ * ni ocupa sitio nuevo.
+ */
+object PuertaAntiguedad {
+    /** Ventana del grifo de entrada: un dia. */
+    const val VENTANA_MS = 24L * 3600 * 1000
+
+    fun puedeAceptar(
+        primeraVezVisto: Long?,
+        ahora: Long,
+        aceptadasRecientesDeEsaCopia: Int,
+        yaGuardadaEstaParte: Boolean
+    ): Boolean {
+        if (yaGuardadaEstaParte) return true
+        // Sin manifiesto en la tabla todavia, el dueño cuenta como recien
+        // visto: es justo el caso k se quiere frenar.
+        val maximo = AntiguedadGuardian.maxPartesNuevas(primeraVezVisto ?: ahora, ahora)
+        return aceptadasRecientesDeEsaCopia < maximo
+    }
+}
+
 /** Estado visible en Ajustes, con numeros de verdad i sin prometer de mas. */
 class EstadoVisibleCopias(
     val guardandoPartes: Boolean,
@@ -111,7 +180,9 @@ class EstadoVisibleCopias(
     val esperandoWifiOCarga: Boolean,
     val copiaPropia: EstadoCopia?,
     val colocadasPropias: Int,
-    val objetivoPropio: Int
+    val objetivoPropio: Int,
+    // Fase 7G: salud de la red calculada en este movil, sin telemetria.
+    val salud: SaludRed = SaludRed(0, 0, 0, 0, 0, 0L, 0L)
 ) {
     fun texto(): String {
         val guardado = if (guardandoPartes) {
@@ -140,6 +211,48 @@ class EstadoVisibleCopias(
                     "Todavía no des por creada esa parte de la copia."
         }
         return "$guardado Voluntarios conocidos: $voluntariosConocidos. $red $propia"
+    }
+
+    /**
+     * Salud de la red en español normal, para Ajustes. Los voluntarios de
+     * la salud son los anuncios vigentes en la tabla, contandonos a nosotros
+     * si guardamos partes, por eso puede diferir en uno del numero de
+     * [texto], k cuenta solo a los demas.
+     */
+    fun textoSalud(ahora: Long): String {
+        val cuando = if (salud.ultimaSincronizacion <= 0L) {
+            "todavía nunca"
+        } else {
+            haceCuanto(ahora - salud.ultimaSincronizacion)
+        }
+        return "Anuncios de voluntarios en la tabla: ${salud.voluntarios}. " +
+            "Réplicas mínimas de tu copia: ${salud.replicasMiCopia}. " +
+            "Partes de tu copia por debajo del mínimo de réplicas: " +
+            "${salud.partesBajoMinimo}. " +
+            "Partes que guardas: ${salud.partesGuardadas} (${tamano(salud.bytesGuardados)}). " +
+            "Última sincronización: $cuando."
+    }
+
+    private fun tamano(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KiB"
+        else -> "${bytes / (1024 * 1024)} MiB"
+    }
+
+    private fun haceCuanto(desdeMs: Long): String {
+        val minutos = desdeMs / 60_000
+        return when {
+            desdeMs < 60_000 -> "ahora mismo"
+            minutos < 60 -> if (minutos == 1L) "hace 1 minuto" else "hace $minutos minutos"
+            minutos < 24 * 60 -> {
+                val horas = minutos / 60
+                if (horas == 1L) "hace 1 hora" else "hace $horas horas"
+            }
+            else -> {
+                val dias = minutos / (24 * 60)
+                if (dias == 1L) "hace 1 día" else "hace $dias días"
+            }
+        }
     }
 }
 
@@ -236,6 +349,33 @@ class NodoCopias(
     private val ultimas = HashMap<String, Long>()
     private var cursorGossip = 0
     private var cursorRetos = 0
+
+    // Fase 7G: limitadores por rele, uno por ritmo. Viven en memoria: al
+    // reiniciar la app nacen vacios, k un reinicio no es una rafaga i
+    // persistirlos solo daria un estado mas k migrar.
+    private val limitadorSondeo = LimitadorPorOrigen(
+        LimitesCopias7G.SONDEO_MAX_HORA, LimitesCopias7G.HORA_MS
+    )
+    private val limitadorGossip = LimitadorPorOrigen(
+        LimitesCopias7G.GOSSIP_MAX_HORA, LimitesCopias7G.HORA_MS
+    )
+    private val limitadorGossipRespuestas = LimitadorPorOrigen(
+        LimitesCopias7G.GOSSIP_RESPUESTAS_MAX_HORA, LimitesCopias7G.HORA_MS
+    )
+    private val limitadorRetos = LimitadorPorOrigen(
+        LimitesCopias7G.RETOS_MAX_DIA, LimitesCopias7G.DIA_MS
+    )
+
+    // Ultima vez k se sincronizo la tabla con la semilla, con un voluntario
+    // o por Bluetooth. Se persiste dentro de las ultimas de la 7F, ver
+    // cargarEstado: los datos 7F cargan con 0, todavia nunca.
+    private var ultimaSincronizacion = 0L
+
+    // Cuando se acepto cada parte nueva, por numero de copia en hex, para
+    // el grifo de antigüedad. Se persiste en su clave del Vault separado:
+    // una 7F la ignora i una 7G sin ella empieza con el grifo abierto, k
+    // es lo mismo k pasa al instalar de cero.
+    private val aceptadasRecientes = HashMap<String, ArrayList<Long>>()
     private var clavesPropiasEnMemoria: DistributedBackup.CopyKeys? = null
     private val random = SecureRandom()
 
@@ -268,6 +408,12 @@ class NodoCopias(
     }
 
     private lateinit var guardian: GuardianCopias
+    // Fase 7G: los atendedores se quedan en el nodo, no solo dentro del
+    // guardian, para poder sondear el buzon aki con limite por rele i con
+    // la puerta de antigüedad antes de aceptar. Son las mismas instancias
+    // k usa el guardian, asi las cuotas de nonces i retos se comparten.
+    private lateinit var atendedorPeticiones: AtendedorPeticiones
+    private lateinit var atendedorRetos: AtendedorRetosYReparacion
     private lateinit var vigilante: VigilanteCopias
     private lateinit var colocador: ColocadorCopias
     private lateinit var restaurador: RestauradorCopias
@@ -374,9 +520,34 @@ class NodoCopias(
                 (ajustes.guardarPartes || propia != null),
             copiaPropia = estadoPropio?.estado,
             colocadasPropias = estadoPropio?.colocadas ?: 0,
-            objetivoPropio = estadoPropio?.objetivo ?: 0
+            objetivoPropio = estadoPropio?.objetivo ?: 0,
+            salud = saludInterna()
         )
     }
+
+    /**
+     * Salud de la red segun nuestra tabla, calculada aki i ahora. No se
+     * manda a ningun sitio: es para enseñarla en Ajustes i para k el usuario
+     * vea si su copia tiene replicas de verdad.
+     */
+    fun salud(): SaludRed = synchronized(this) { saludInterna() }
+
+    private fun saludInterna(): SaludRed = MetricasSalud.calcular(
+        tabla,
+        propia?.numeroCopia?.copyOf(),
+        almacen.referencias().size,
+        almacen.bytesUsados,
+        ultimaSincronizacion,
+        reloj()
+    )
+
+    private fun marcarSincronizacion() {
+        ultimaSincronizacion = reloj()
+    }
+
+    /** Peso de antigüedad de un numero segun la tabla; recien visto, el minimo. */
+    private fun pesoAntiguedad(numero: ByteArray): Int =
+        AntiguedadGuardian.peso(tabla.primeraVezVisto(numero) ?: reloj(), reloj())
 
     /** Etiquetas k la malla debe reconocer como nuestras. */
     fun etiquetasInteres(): List<ByteArray> = synchronized(this) {
@@ -517,6 +688,7 @@ class NodoCopias(
         val ahora = reloj()
         val puedeTransferir = DecisionesCopias.puedeTransferir(ajustes, entorno())
         var sucio = false
+        val ultimaAlEmpezar = ultimaSincronizacion
 
         if (tabla.purgarCaducadas() > 0) sucio = true
         if (almacen.purgarCaducadas() > 0) sucio = true
@@ -552,7 +724,10 @@ class NodoCopias(
         ) {
             val antesPartes = almacen.cantidad
             val antesTabla = tabla.cantidad
-            guardian.sondearBuzon(reles())
+            // Fase 7G: el sondeo se hace aki, no dentro del guardian, para
+            // limitar por rele i pasar la puerta de antigüedad. El ritmo
+            // es el mismo de la 7F, cada cuarto de hora.
+            sondearBuzonPropio(reles())
             if (almacen.cantidad != antesPartes || tabla.cantidad != antesTabla) sucio = true
         }
 
@@ -588,6 +763,7 @@ class NodoCopias(
             sucio = true
         }
 
+        if (ultimaSincronizacion != ultimaAlEmpezar) sucio = true
         if (sucio) guardarEstado()
         estadoVisible()
     }
@@ -596,11 +772,200 @@ class NodoCopias(
     fun procesarSobreEntrante(sobre: ByteArray): ByteArray? = synchronized(this) {
         val antesPartes = almacen.cantidad
         val antesTabla = tabla.cantidad
-        val respuesta = guardian.procesarSobre(sobre)
-        if (almacen.cantidad != antesPartes || tabla.cantidad != antesTabla) {
+        val antesUltima = ultimaSincronizacion
+        val respuesta = atenderSobreEntrante(sobre)?.sobre
+        if (almacen.cantidad != antesPartes || tabla.cantidad != antesTabla ||
+            ultimaSincronizacion != antesUltima
+        ) {
             guardarEstado()
         }
         respuesta
+    }
+
+    /** Respuesta a un sobre entrante i a donde ay k depositarla. */
+    private class RespuestaEntrante(
+        val sobre: ByteArray,
+        val rele: String?,
+        val etiqueta: ByteArray?
+    )
+
+    /**
+     * Atiende un sobre dirigido a nosotros, venga del buzon de un rele o de
+     * Bluetooth. Es el mismo reparto k hacia el guardian en la 7F (oferta,
+     * peticion invisible, reto o reparacion, gossip), con la puerta de
+     * antigüedad 7G antes de aceptar partes nuevas, tambien las k llegan
+     * por reparacion. Sin consentimiento no se pone la puerta: responde el
+     * camino de siempre con su DESACTIVADO, k es mas claro para el dueño.
+     */
+    private fun atenderSobreEntrante(sobre: ByteArray): RespuestaEntrante? {
+        val plano = SobresCopias.abrir(claveGuardian, sobre) ?: return null
+        val oferta = OfertasCopias.parse(plano)
+        if (oferta != null) {
+            if (ajustes.guardarPartes && !cabePorAntiguedad(
+                    oferta.numeroCopia, oferta.claveDueno,
+                    oferta.epoca, oferta.franja, oferta.indice
+                )
+            ) {
+                // Motivo SIN_CUOTA de siempre, para k un dueño 7F lo lea
+                // igual: prueba con otro guardian, o con este cuando el
+                // manifiesto lleve mas dias en su tabla.
+                val rechazo = OfertasCopias.respuesta(
+                    false, RechazoColocacion.SIN_CUOTA, oferta, null
+                )
+                return RespuestaEntrante(
+                    SobresCopias.sellar(oferta.claveRespuesta, rechazo),
+                    oferta.releRespuesta, oferta.etiquetaRespuesta
+                )
+            }
+            val yaEstaba = almacen.parte(
+                oferta.numeroCopia, oferta.epoca, oferta.franja, oferta.indice
+            ) != null
+            val respuesta = guardian.procesarSobre(sobre) ?: return null
+            if (!yaEstaba && almacen.parte(
+                    oferta.numeroCopia, oferta.epoca, oferta.franja, oferta.indice
+                ) != null
+            ) {
+                registrarAceptada(oferta.numeroCopia)
+            }
+            return RespuestaEntrante(respuesta, oferta.releRespuesta, oferta.etiquetaRespuesta)
+        }
+        val ofertaReparacion = OfertasReparacion.parse(plano)
+        if (ofertaReparacion != null && ajustes.guardarPartes && !cabePorAntiguedad(
+                ofertaReparacion.numeroCopia, ofertaReparacion.claveDueno,
+                ofertaReparacion.epoca, ofertaReparacion.franja, ofertaReparacion.indice
+            )
+        ) {
+            val rechazo = Wire.concat(
+                Wire.ascii("NXB3RR1"), byteArrayOf(0),
+                Wire.ascii(RechazoColocacion.SIN_CUOTA.name),
+                ofertaReparacion.numeroCopia, Wire.longBytes(ofertaReparacion.epoca),
+                Wire.intBytes(ofertaReparacion.franja),
+                Wire.intBytes(ofertaReparacion.indice), ByteArray(0)
+            )
+            return RespuestaEntrante(
+                SobresCopias.sellar(ofertaReparacion.claveRespuesta, rechazo),
+                ofertaReparacion.releRespuesta, ofertaReparacion.etiquetaRespuesta
+            )
+        }
+        val yaEstabaReparada = ofertaReparacion != null && almacen.parte(
+            ofertaReparacion.numeroCopia, ofertaReparacion.epoca,
+            ofertaReparacion.franja, ofertaReparacion.indice
+        ) != null
+        val entrega = atendedorPeticiones.procesarPlano(plano)
+            ?: atendedorRetos.procesarPlano(plano)
+            ?: atenderGossip(plano)
+            ?: return null
+        if (ofertaReparacion != null && !yaEstabaReparada && almacen.parte(
+                ofertaReparacion.numeroCopia, ofertaReparacion.epoca,
+                ofertaReparacion.franja, ofertaReparacion.indice
+            ) != null
+        ) {
+            registrarAceptada(ofertaReparacion.numeroCopia)
+        }
+        return RespuestaEntrante(entrega.sobre, entrega.rele, entrega.etiqueta)
+    }
+
+    /**
+     * Cabe una parte nueva de esta copia segun la antigüedad de su dueño.
+     * El dueño en la tabla es el firmante del manifiesto, cuyo numero sale
+     * de la clave de la copia: no es el numero de copia ni el numero de
+     * usuario de su identidad, asi k esto no enlaza copia con persona. Si
+     * el manifiesto aun no esta en nuestra tabla, cuenta como recien visto.
+     * Limite asumido: la eleccion de guardianes del colocador i del
+     * vigilante vive en BackupPlacement i BackupRepair, fuera de este
+     * archivo, i sigue por rendezvous sin peso de antigüedad; aki la
+     * antigüedad manda al aceptar, i de paso ordena gossip i retos.
+     */
+    private fun cabePorAntiguedad(
+        numeroCopia: ByteArray, claveDueno: ByteArray,
+        epoca: Long, franja: Int, indice: Int
+    ): Boolean {
+        val yaEsta = almacen.parte(numeroCopia, epoca, franja, indice) != null
+        val primera = tabla.primeraVezVisto(DistributedBackup.userNumber(claveDueno))
+        return PuertaAntiguedad.puedeAceptar(
+            primera, reloj(), aceptadasEnVentana(numeroCopia), yaEsta
+        )
+    }
+
+    /** Partes nuevas de esta copia aceptadas en la ventana del grifo. */
+    private fun aceptadasEnVentana(numeroCopia: ByteArray): Int {
+        val clave = Wire.hex(numeroCopia)
+        val marcas = aceptadasRecientes[clave] ?: return 0
+        val corte = reloj() - PuertaAntiguedad.VENTANA_MS
+        marcas.removeAll { it <= corte }
+        if (marcas.isEmpty()) aceptadasRecientes.remove(clave)
+        return marcas.size
+    }
+
+    private fun registrarAceptada(numeroCopia: ByteArray) {
+        val clave = Wire.hex(numeroCopia)
+        aceptadasEnVentana(numeroCopia)
+        aceptadasRecientes.getOrPut(clave) { ArrayList() } += reloj()
+        // Tope de copias con grifo abierto a la vez, para k un aluvion de
+        // copias distintas no infle el estado guardado sin limite.
+        if (aceptadasRecientes.size > MAX_COPIAS_CON_GRIFO) {
+            val masVieja = aceptadasRecientes.entries
+                .minByOrNull { it.value.maxOrNull() ?: 0L }?.key
+            if (masVieja != null && masVieja != clave) {
+                aceptadasRecientes.remove(masVieja)
+            }
+        }
+    }
+
+    /**
+     * Sondeo del buzon propio en los reles dados, con limite por rele. Es el
+     * mismo sondeo k hacia el guardian en la 7F (reclamar etiqueta de esta
+     * semana i la anterior, recoger, responder en el buzon temporal k diga
+     * cada sobre i borrar lo procesado), echo aki para poder limitar i
+     * poner la puerta de antigüedad. Si un rele llega a su tope, esta
+     * pasada se salta ese rele i se prueba en la siguiente, sin perder los
+     * sobres: siguen en el buzon asta k caduquen.
+     */
+    private fun sondearBuzonPropio(relesSondeo: List<String>): Int {
+        var procesados = 0
+        for (rele in relesSondeo.distinct()) {
+            val direccion = Address.parse("relay:$rele") ?: continue
+            if (!limitadorSondeo.permitir(
+                    LimitesCopias7G.clave("sondeo", rele), reloj()
+                )
+            ) {
+                continue
+            }
+            for (desfaseSemanas in listOf(0L, -BuzonCopias.SEMANA_MS)) {
+                val etiqueta = BuzonCopias.etiqueta(numeroPropio, reloj() + desfaseSemanas)
+                val caducaClaim = reloj() + 8L * 24 * 3600 * 1000
+                if (!RelayClient.claim(
+                        direccion, etiqueta, false, identidad.signingPublicKey,
+                        caducaClaim, { identidad.sign(it) }
+                    )
+                ) {
+                    continue
+                }
+                val pagina = RelayClient.fetch2(
+                    direccion, etiqueta, 0, 4 * 1024 * 1024, reloj(),
+                    { identidad.sign(it) }
+                ) ?: continue
+                val seqs = ArrayList<Long>()
+                for ((seq, sobre) in pagina.blobs) {
+                    val respuesta = atenderSobreEntrante(sobre)
+                    if (respuesta != null) {
+                        transporte.depositar(
+                            respuesta.rele ?: "mesh",
+                            respuesta.etiqueta ?: etiquetaRespuestaMesh(sobre),
+                            respuesta.sobre, BuzonCopias.TTL_SOBRE_SEGUNDOS
+                        )
+                        procesados++
+                    }
+                    seqs += seq
+                }
+                if (seqs.isNotEmpty()) {
+                    RelayClient.delete2(
+                        direccion, etiqueta, seqs, reloj(), { identidad.sign(it) }
+                    )
+                }
+            }
+        }
+        return procesados
     }
 
     /**
@@ -637,6 +1002,7 @@ class NodoCopias(
             var resumenRemoto: ByteArray? = null
             if (payloadRemoto != null) {
                 resumenRemoto = procesarPayloadMesh(payloadRemoto, modo)
+                if (resumenRemoto != null) marcarSincronizacion()
             }
             val sobres = ArrayList<SobreMesh>()
             var bytes = 0
@@ -694,7 +1060,8 @@ class NodoCopias(
             if (caduca <= reloj() || sobre.size > 256 * 1024) continue
             when {
                 destino.contentEquals(numeroPropio) -> {
-                    val respuesta = guardian.procesarSobre(sobre)
+                    // Con la puerta de antigüedad, igual k por rele.
+                    val respuesta = atenderSobreEntrante(sobre)?.sobre
                     if (respuesta != null) {
                         encolarMesh(ByteArray(0), etiqueta, respuesta, propio = true)
                     }
@@ -763,10 +1130,23 @@ class NodoCopias(
     ).copyOf(16)
 
     private fun sincronizarSemilla(relesSemilla: List<String>) {
+        var contacto = false
         for (rele in relesSemilla.distinct().take(8)) {
+            if (Address.parse("relay:$rele") == null) continue
+            // Un permiso por rele i pasada, cubriendo las dos semanas. Si
+            // el tope corta, se sigue con los demas reles i con la tabla k
+            // ya ay: restaurar cae a NXB2 si la distribuida no llega.
+            if (!limitadorGossip.permitir(
+                    LimitesCopias7G.clave("semilla", rele), reloj()
+                )
+            ) {
+                continue
+            }
             for (desfase in listOf(0L, -BuzonCopias.SEMANA_MS)) {
                 val blobs = try {
-                    semilla.recoger(rele, etiquetaSemilla(reloj() + desfase))
+                    val recogidos = semilla.recoger(rele, etiquetaSemilla(reloj() + desfase))
+                    contacto = true
+                    recogidos
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -781,6 +1161,7 @@ class NodoCopias(
                 }
             }
         }
+        if (contacto) marcarSincronizacion()
     }
 
     private fun empujarSemilla() {
@@ -788,6 +1169,12 @@ class NodoCopias(
         if (entradas.isEmpty()) return
         val blob = Wire.concat(listOf(Wire.ascii("NXB3SEED1")) + entradas)
         for (rele in reles().distinct().take(8)) {
+            if (!limitadorGossip.permitir(
+                    LimitesCopias7G.clave("semilla-empujar", rele), reloj()
+                )
+            ) {
+                continue
+            }
             try {
                 semilla.depositar(rele, etiquetaSemilla(reloj()), blob, 48 * 3600)
             } catch (_: Exception) { }
@@ -801,11 +1188,26 @@ class NodoCopias(
      */
     private fun gossipConVoluntarios(): Int {
         var enviados = 0
+        // Antigüedad primero: se hace gossip antes con quien lleva mas dias
+        // anunciado, k su tabla suele estar mas al dia i su identidad a
+        // costado mas tiempo de crear. Entre pesos iguales manda el azar,
+        // para no hablar siempre con los mismos tres.
         val candidatos = tabla.voluntarios()
             .filter { !it.numeroFirmante.contentEquals(numeroPropio) && it.claveX25519 != null }
             .shuffled(random)
+            .sortedByDescending { pesoAntiguedad(it.numeroFirmante) }
             .take(3)
         for (voluntario in candidatos) {
+            // Limite por el rele donde tiene el buzon. Sin rele va por
+            // Bluetooth cuando se crucen, i eso ya lo acota el ritmo de
+            // 6 horas i la cercania fisica.
+            val releDestino = voluntario.reles.firstOrNull()
+            if (releDestino != null && !limitadorGossip.permitir(
+                    LimitesCopias7G.clave("gossip", releDestino), reloj()
+                )
+            ) {
+                continue
+            }
             val claveRespuesta = ClaveCopiasGuardian.generar()
             val etiquetaRespuesta = ByteArray(16).also(random::nextBytes)
             val releRespuesta = voluntario.reles.firstOrNull() ?: reles().firstOrNull() ?: "mesh"
@@ -846,6 +1248,7 @@ class NodoCopias(
             return null
         }
         tabla.recibirEntradas(f[5])
+        marcarSincronizacion()
         val respuesta = Wire.concat(
             Wire.ascii("NXB3G2"), tabla.resumen(),
             trozoEntradas(f[4], MAX_ENTRADAS_MESH_BYTES)
@@ -876,6 +1279,7 @@ class NodoCopias(
         }
         if (f.size != 3 || Wire.string(f[0]) != "NXB3G2") return false
         tabla.recibirEntradas(f[2])
+        marcarSincronizacion()
         return true
     }
 
@@ -885,6 +1289,13 @@ class NodoCopias(
         for (pendiente in pendientesGossip) {
             val direccion = Address.parse("relay:${pendiente.rele}")
             if (direccion == null) { quedan += pendiente; continue }
+            if (!limitadorGossipRespuestas.permitir(
+                    LimitesCopias7G.clave("gossip-respuestas", pendiente.rele), reloj()
+                )
+            ) {
+                quedan += pendiente
+                continue
+            }
             val claimOk = RelayClient.claim(
                 direccion, pendiente.etiqueta, false,
                 pendiente.identidadEfimera.signingPublicKey,
@@ -913,6 +1324,14 @@ class NodoCopias(
      * Un trozo rotativo i acotado de entradas en formato NXBT-ENT1. Con el
      * resumen remoto se priorizan los cubos k difieren; el resto rota para
      * k en varias pasadas acabe viajando todo sin mandar la tabla entera.
+     *
+     * Fase 7G: el troceado por prefijo de numero de copia no se aplica a
+     * filtrar este trozo todavia. La tabla no expone el numero de copia de
+     * cada entrada sin reparsear i reverificar miles de entradas en cada
+     * gossip, i filtrar por lo relevante para nosotros dejaria sin viajar
+     * entradas k necesita el otro. Mientras la tabla quepa de sobra en su
+     * tope, rotar todo es mas sano; la salud de Ajustes dira cuando la red
+     * crezca lo bastante para trocear de verdad.
      */
     private fun trozoEntradas(resumenRemoto: ByteArray?, maxBytes: Int): ByteArray {
         val raws = trozoEntradasRaw(maxBytes)
@@ -988,6 +1407,7 @@ class NodoCopias(
     private fun limpiarEstadoGuardian() {
         almacen.borrarTodo()
         metadatos.clear()
+        aceptadasRecientes.clear()
         manifiestos.keys.removeAll { clave ->
             propia == null || clave != claveCopia(propia!!.numeroCopia, propia!!.epoca)
         }
@@ -1043,16 +1463,32 @@ class NodoCopias(
             }
         }
         if (candidatos.isEmpty()) return
+        // Antigüedad al reves k en gossip: se reta antes al guardian mas
+        // nuevo, k es del k menos sabemos si seguira mañana. El cursor
+        // sigue rotando para k en dias sucesivos acaben retados todos.
+        candidatos.sortBy { pesoAntiguedad(it.anuncio.numeroFirmante) }
         var hechos = 0
+        var mirados = 0
         var i = cursorRetos % candidatos.size
-        while (hechos < maxRetos && hechos < candidatos.size) {
+        while (hechos < maxRetos && mirados < candidatos.size) {
             val c = candidatos[i]
+            i = (i + 1) % candidatos.size
+            mirados++
+            // Limite por el rele del guardian: como mucho los 12 retos del
+            // dia a un mismo rele, igual k el tope total de la 7F. Sin rele
+            // el reto espera encuentro Bluetooth i no cuenta aki.
+            val releDestino = c.anuncio.reles.firstOrNull()
+            if (releDestino != null && !limitadorRetos.permitir(
+                    LimitesCopias7G.clave("retos", releDestino), reloj()
+                )
+            ) {
+                continue
+            }
             vigilante.retar(
                 c.anuncio, c.numeroCopia, c.claveDueno, c.epoca,
                 c.franja, c.indice, c.compromiso
             )
             hechos++
-            i = (i + 1) % candidatos.size
         }
         cursorRetos = i
     }
@@ -1091,20 +1527,23 @@ class NodoCopias(
     // ------------------------------------------------------- persistencia
 
     private fun reconstruirMotores() {
+        atendedorPeticiones = AtendedorPeticiones(almacen, tabla, reloj)
+        atendedorRetos = AtendedorRetosYReparacion(
+            identidad, almacen, tabla, reloj, powBits,
+            aceptando = { ajustes.guardarPartes },
+            alAceptarParte = { oferta ->
+                registrarMetadatos(
+                    oferta.numeroCopia, oferta.epoca, oferta.franja, oferta.indice,
+                    oferta.token, oferta.compromisoReto,
+                    oferta.manifiesto, oferta.manifiestoEntrada
+                )
+            }
+        )
         guardian = GuardianCopias(
             identidad, claveGuardian, almacen, tabla, transporte, reloj, powBits,
             aceptando = ajustes.guardarPartes,
-            atendedorRetos = AtendedorRetosYReparacion(
-                identidad, almacen, tabla, reloj, powBits,
-                aceptando = { ajustes.guardarPartes },
-                alAceptarParte = { oferta ->
-                    registrarMetadatos(
-                        oferta.numeroCopia, oferta.epoca, oferta.franja, oferta.indice,
-                        oferta.token, oferta.compromisoReto,
-                        oferta.manifiesto, oferta.manifiestoEntrada
-                    )
-                }
-            ),
+            atendedorPeticiones = atendedorPeticiones,
+            atendedorRetos = atendedorRetos,
             alAceptarParte = { oferta ->
                 registrarMetadatos(
                     oferta.numeroCopia, oferta.epoca, oferta.franja, oferta.indice,
@@ -1227,6 +1666,30 @@ class NodoCopias(
                 }
             } catch (_: Exception) { }
         }
+        // Fase 7G: la ultima sincronizacion viaja como una entrada mas de
+        // las ultimas, sin formato nuevo. Datos de la 7F no la traen i
+        // cargan con 0, todavia nunca; datos de la 7G leidos por una 7F se
+        // quedan en su mapa de ultimas sin usar i sin romper nada.
+        ultimaSincronizacion = ultimas[CLAVE_ULTIMA_SINCRONIZACION] ?: 0L
+        vaultCopias.get(CLAVE_ACEPTADAS)?.let { datos ->
+            try {
+                val campos = Wire.split(datos, maxFields = 8192, maxFieldBytes = 4096)
+                if (campos.isNotEmpty() && Wire.string(campos[0]) == "NXB3-ACEPTADAS1") {
+                    val corte = reloj() - PuertaAntiguedad.VENTANA_MS
+                    for (campo in campos.drop(1)) {
+                        val f = Wire.split(campo, maxFields = 128, maxFieldBytes = 128)
+                        if (f.size < 2) continue
+                        val marcas = f.drop(1)
+                            .filter { it.size == 8 }
+                            .map { Wire.toLong(it) }
+                            .filter { it > corte }
+                        if (marcas.isNotEmpty()) {
+                            aceptadasRecientes[Wire.string(f[0])] = ArrayList(marcas)
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+        }
     }
 
     /**
@@ -1234,6 +1697,18 @@ class NodoCopias(
      * Claves: ajustes, tabla, almacen, clave de guardian, numero, metadatos
      * (tokens i compromisos), manifiestos, copia propia, cola de malla,
      * gossip pendiente, vigilante i ritmos del trabajo periodico.
+     *
+     * Fase 7G, almacen de partes por archivos: queda fuera a proposito.
+     * Este nodo solo recibe el Vault separado ya abierto; el directorio i
+     * la clave maestra los pone NexusApplication i el Vault lo pasa
+     * Messenger, i ninguno de los dos se toca en esta fase. Sacar las
+     * partes a archivos sueltos exigiria tocar esos dos, decidir cifrado
+     * por archivo i migrar lo ya guardado sin perder partes si el movil se
+     * apaga a mitad de la migracion. Con la cuota de asta 1 GiB el Vault
+     * separado reescribe mucho en cada commit, eso es verdad, pero es un
+     * problema de velocidad, no de correccion, i no compensa el riesgo de
+     * perder partes ajenas en una migracion a medias. Cuando se haga, sera
+     * con su fase propia i con migracion probada.
      */
     private fun guardarEstado() {
         val metadatosBytes = Wire.concat(
@@ -1271,10 +1746,32 @@ class NodoCopias(
                 )
             }
         )
+        val corteAceptadas = reloj() - PuertaAntiguedad.VENTANA_MS
+        val aceptadasBytes = Wire.concat(
+            listOf(Wire.ascii("NXB3-ACEPTADAS1")) +
+                aceptadasRecientes.entries.sortedBy { it.key }.mapNotNull { entrada ->
+                    val marcas = entrada.value.filter { it > corteAceptadas }
+                    if (marcas.isEmpty()) {
+                        null
+                    } else {
+                        Wire.concat(
+                            listOf(Wire.utf8(entrada.key)) +
+                                marcas.map { Wire.longBytes(it) }
+                        )
+                    }
+                }
+        )
+        val ultimasGuardar = HashMap(ultimas)
+        if (ultimaSincronizacion > 0L) {
+            ultimasGuardar[CLAVE_ULTIMA_SINCRONIZACION] = ultimaSincronizacion
+        } else {
+            ultimasGuardar.remove(CLAVE_ULTIMA_SINCRONIZACION)
+        }
         val ultimasBytes = Wire.concat(
-            listOf(Wire.ascii("NXB3-ULTIMAS1")) + ultimas.entries.sortedBy { it.key }.map {
-                Wire.concat(Wire.utf8(it.key), Wire.longBytes(it.value))
-            }
+            listOf(Wire.ascii("NXB3-ULTIMAS1")) +
+                ultimasGuardar.entries.sortedBy { it.key }.map {
+                    Wire.concat(Wire.utf8(it.key), Wire.longBytes(it.value))
+                }
         )
         vaultCopias.batch {
             vaultCopias.put(CLAVE_AJUSTES, ajustes.serializar())
@@ -1291,6 +1788,7 @@ class NodoCopias(
                 vaultCopias.put(CLAVE_VIGILANTE, vigilante.serializarEstado())
             }
             vaultCopias.put(CLAVE_ULTIMAS, ultimasBytes)
+            vaultCopias.put(CLAVE_ACEPTADAS, aceptadasBytes)
         }
     }
 
@@ -1311,6 +1809,10 @@ class NodoCopias(
         private const val CLAVE_GOSSIP = "copias/gossipPendiente"
         private const val CLAVE_VIGILANTE = "copias/vigilante"
         private const val CLAVE_ULTIMAS = "copias/ultimas"
+        // Nombre dentro de las ultimas, no una clave del Vault.
+        private const val CLAVE_ULTIMA_SINCRONIZACION = "sincronizacion"
+        private const val CLAVE_ACEPTADAS = "copias/aceptadas"
+        private const val MAX_COPIAS_CON_GRIFO = 4096
 
         private const val MAX_ENTRADAS_MESH_BYTES = 256 * 1024
         private const val MAX_SOBRES_MESH_SESION = 8

@@ -29,9 +29,9 @@ jobs:
         os: [ubuntu-24.04, windows-2022, macos-latest]
     steps:
       - name: Descargar código
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Instalar Java 17
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: '17'
@@ -42,7 +42,7 @@ jobs:
           chmod +x gradlew || true
           ./gradlew :core:test :desktop-cli:installDist :desktop-gui:compileKotlin --stacktrace
       - name: Guardar CLI
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Nexus-CLI-${{ matrix.os }}
           path: nexus/desktop-cli/build/install/nexus

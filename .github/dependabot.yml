@@ -1,5 +1,5 @@
-# Phase 6: keep pinned actions and Gradle dependencies fresh via PRs.
-# Nothing auto-merges: every bump is reviewed and CI must pass.
+# Fase 6: mantener las actions pineadas y las dependencias de Gradle hactualizadas a base de PRs.
+# Nada se mergea solo: cada subida de version se rebisa y el CI tiene k pasar.
 version: 2
 updates:
   - package-ecosystem: "github-actions"

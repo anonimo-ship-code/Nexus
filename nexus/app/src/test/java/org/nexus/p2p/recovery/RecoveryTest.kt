@@ -58,7 +58,7 @@ class RecoveryTest {
         val shares = BackupManager.createShares(snapshot, phrase, "pw", fast)
         assertEquals(5, BackupManager.distribute(shares, phrase, addresses))
 
-        relays[0].stop() // one volunteer disappears: shares 0 and 3 are lost, 3 of 5 survive
+        relays[0].stop() // un boluntario desaparece: se pierden los shares 0 y 3, sobreviben 3 de 5
         val collected = BackupManager.collect(phrase, addresses)
         assertArrayEquals(snapshot, BackupManager.recover(collected, phrase, "pw"))
         relays.forEach(RelayServer::stop)

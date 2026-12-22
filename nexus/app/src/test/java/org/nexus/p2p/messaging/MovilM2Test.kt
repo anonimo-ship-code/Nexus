@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Movil M2: poll backoff and history window. */
+/** Movil M2: backoff del poll y ventana del istorial. */
 class MovilM2Test {
     @Test fun activePollStaysInRange() {
         PollPolicy.recordActivity()

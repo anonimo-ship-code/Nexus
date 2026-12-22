@@ -24,7 +24,7 @@ class RatchetPhase4bTest {
         return alice to bob
     }
 
-    /** Full offer/accept/confirm/ack round; [offerer] starts the epoch. */
+    /** Ronda conpleta de offer/accept/confirm/ack; [offerer] enpieza la epoch. */
     private fun ratchet(offerer: Session, accepter: Session) {
         val offer = offerer.makeRekeyOffer(force = true)!!
         val accept = accepter.handleRekeyOffer(offer)!!
@@ -42,7 +42,7 @@ class RatchetPhase4bTest {
     fun epochRatchetRoundTripAndTextAfter() {
         val (alice, bob) = pair()
         assertEquals("hola", String(bob.open(alice.seal("hola".toByteArray())).plaintext))
-        ratchet(bob, alice) // responder contribution first
+        ratchet(bob, alice) // primero la contribucion del responder
         assertEquals(1L, alice.epoch)
         assertEquals(1L, bob.epoch)
         assertEquals("despues", String(alice.open(bob.seal("despues".toByteArray())).plaintext))
@@ -71,7 +71,7 @@ class RatchetPhase4bTest {
     fun compromisedOldStateCannotOpenPostRatchetPackets() {
         val (alice, bob) = pair()
         bob.open(alice.seal("antes".toByteArray()))
-        // Attacker snapshot of Bob's state before the epoch change.
+        // Snapshot k el atacante tiene del estao de Bob antes del cambio de epoch.
         val snapshot = Session.restore(bob.export(), MessagePolicy(), clock)
         ratchet(bob, alice)
         val packet = alice.seal("secreto nuevo".toByteArray())
@@ -90,16 +90,16 @@ class RatchetPhase4bTest {
         val (alice, bob) = pair()
         val offer = alice.makeRekeyOffer(force = true)!!
         val f = Wire.split(offer).toMutableList()
-        f[2] = ByteArray(32) // X25519 small-order / all-zero
+        f[2] = ByteArray(32) // X25519 small-order / todo a cero
         assertNull(bob.handleRekeyOffer(Wire.concat(f)))
         assertEquals(0L, bob.epoch)
         val accept = bob.handleRekeyOffer(offer)!!
         val g = Wire.split(accept).toMutableList()
         g[2] = ByteArray(32)
         assertNull(alice.handleRekeyAccept(Wire.concat(g)))
-        // Genuine accept still works after the tampered one.
+        // El accept de verdad sige funcionando despues del manipulado.
         assertTrue(alice.handleRekeyAccept(accept) != null)
-        // Duplicate accept is ignored.
+        // El accept duplicado se inora.
         assertNull(alice.handleRekeyAccept(accept))
     }
 
@@ -133,7 +133,7 @@ class RatchetPhase4bTest {
     fun legacyPhase4aExportMigratesAndRatchets() {
         val (alice, bob) = pair()
         bob.open(alice.seal("hola".toByteArray()))
-        // Strip the 4B fields: a 9-field phase-4A export.
+        // Kitar los campos de 4B: un export de phase-4A de 9 campos.
         fun legacy(session: Session): Session {
             val fields = Wire.split(session.export()).take(9)
             return Session.restore(Wire.concat(fields), MessagePolicy(), clock)
@@ -159,7 +159,7 @@ class RatchetPhase4bTest {
         alice.meshPublisher = { _, _, f -> toBob += f; true }
         bob.meshPublisher = { _, _, f -> toAlice += f; true }
         alice.send(bob.myId, "hola")
-        // Deliver frames back and forth until quiescent (init, receipt,
+        // Pasar frames de un lado a otro asta k se kede kieto (init, receipt,
         // responder offer, accept, confirm, ack).
         repeat(12) {
             alice.flush(); bob.flush()

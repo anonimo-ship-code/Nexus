@@ -40,7 +40,7 @@ class ForwardSecrecyPhase4Test {
         assertTrue(back.bundleId.isNotEmpty())
         assertTrue(back.isAuthentic())
         assertTrue(back.isUsableAt(now))
-        // Tampering with the expiry breaks the bundle signature.
+        // Tocar la espiracion rompe la firma del bundle.
         val f = Wire.split(prekeys.bundle.toBytes()).toMutableList()
         f[5] = Wire.longBytes(now + 13 * day)
         assertTrue(!PrekeyBundle.fromBytes(Wire.concat(f)).isAuthentic())
@@ -55,8 +55,8 @@ class ForwardSecrecyPhase4Test {
         expect(SessionFailureReason.SESSION_EXPIRED) {
             HybridHandshake.initiate(alice, prekeys.bundle, clock = clock)
         }
-        // A legacy (pre-phase-4) bundle parses for stored contacts but is
-        // never usable for a new session.
+        // Un bundle legacy (pre-phase-4) se parsea para los contactos guardados pero
+        // nunca se puede usar para una sesion nueba.
         val legacy = PrekeyBundle(
             bob.signingPublicKey, prekeys.bundle.kemPublicKey,
             prekeys.bundle.x25519PublicKey,
@@ -128,7 +128,7 @@ class ForwardSecrecyPhase4Test {
         alice.send(bob.myId, "hola")
         alice.flush()
         assertEquals(FrameResult.AcceptedPersisted, bob.handleFrame(frame!!))
-        // Bob rotated: his new card carries a newer bundle generation.
+        // Bob a rotado: su tarjeta nueba lleba una generacion de bundle mas nueba.
         assertTrue(bob.myCard().bundle.generation > bobGenBefore)
         assertEquals(listOf("hola"), bob.conversation(alice.myId).map { it.text })
     }
@@ -143,8 +143,8 @@ class ForwardSecrecyPhase4Test {
         alice.send(bob.myId, "una vez")
         alice.flush()
         assertEquals(FrameResult.AcceptedPersisted, bob.handleFrame(frame!!))
-        // Session and contact deleted: the captured initiation must not
-        // create a fresh session or duplicate the message.
+        // Sesion y contacto borrados: la iniciacion capturada no tiene k
+        // crear una sesion nueba ni duplicar el mensaje.
         bob.deleteContact(alice.myId, deleteHistory = true)
         bob.addContact(aliceCard.toText())
         assertEquals(FrameResult.Duplicate, bob.handleFrame(frame!!))

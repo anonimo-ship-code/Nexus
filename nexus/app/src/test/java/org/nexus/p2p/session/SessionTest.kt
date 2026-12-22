@@ -82,7 +82,7 @@ class SessionTest {
         val body = good.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
         expect(SessionFailureReason.AUTHENTICATION_FAILED) { bob.open(body) }
 
-        // Header tamper: bump the counter field (offset 35..42) of an ahead-of-time forged copy.
+        // Manipulacion de la cabecera: subir el campo contador (offset 35..42) de una copia falsificada de antemano.
         val header = good.copyOf().also { it[42] = (it[42].toInt() xor 1).toByte() }
         expect(SessionFailureReason.AUTHENTICATION_FAILED) { bob.open(header) }
 

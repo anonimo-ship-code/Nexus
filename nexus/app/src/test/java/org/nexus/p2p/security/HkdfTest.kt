@@ -8,7 +8,7 @@ class HkdfTest {
     private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
 
-    /** RFC 5869, Appendix A.1 (SHA-256). */
+    /** RFC 5869, apendice A.1 (SHA-256). */
     @Test
     fun matchesRfc5869TestCase1() {
         val okm = Hkdf.derive(

@@ -9,7 +9,7 @@ import org.nexus.p2p.mesh.MeshPrivacy
 import org.nexus.p2p.security.KalynaGcm
 import org.nexus.p2p.security.PaddingPolicy
 
-/** Phase 5C: padding buckets, poll jitter and ephemeral mesh identifiers. */
+/** Fase 5C: buckets de padding, jitter del poll y identificadores efimeros de mesh. */
 class MetadataPhase5cTest {
     @Test
     fun shortPacketsShareOneBucket() {
@@ -35,8 +35,8 @@ class MetadataPhase5cTest {
         val aad = ByteArray(64)
         val short = KalynaGcm.encrypt(key, aad, "hola".toByteArray(), padBucketBytes = PaddingPolicy.bucketFor(4))
         val longer = KalynaGcm.encrypt(key, aad, ByteArray(400), padBucketBytes = PaddingPolicy.bucketFor(400))
-        // Same wire size for very different plaintexts, and both still open
-        // with the unchanged reader (length prefix + zero padding).
+        // Mismo tamaño en el wire para plaintexts muy distintos, y los dos sigen abriendo
+        // con el lector sin cambiar (prefijo de lonjitud + padding de ceros).
         assertEquals(short.ciphertextAndTag.size, longer.ciphertextAndTag.size)
         assertEquals(512 + 64, short.ciphertextAndTag.size)
         assertEquals("hola", String(KalynaGcm.decrypt(key, aad, short)))

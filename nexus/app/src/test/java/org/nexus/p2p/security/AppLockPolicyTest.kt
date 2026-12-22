@@ -18,9 +18,9 @@ class AppLockPolicyTest {
 
     @Test
     fun briefBackgroundDoesNotLock() {
-        // Unlocked at 10s, backgrounded at 20s, back 59.999s later.
+        // Desblokeado a los 10s, a segundo plano a los 20s, buelta 59.999s despues.
         assertFalse(AppLockPolicy.shouldLock(true, 10_000L, 20_000L, 79_999L))
-        // Never backgrounded since the unlock.
+        // Nunca a estado en segundo plano desde el desblokeo.
         assertFalse(AppLockPolicy.shouldLock(true, 10_000L, null, 10_000_000L))
     }
 
@@ -32,7 +32,7 @@ class AppLockPolicyTest {
 
     @Test
     fun backgroundBeforeUnlockIsIgnoredAndClockBackwardsFailsClosed() {
-        // Background stint that ended before the last unlock does not count.
+        // El rato en segundo plano k acabo antes del ultimo desblokeo no cuenta.
         assertFalse(AppLockPolicy.shouldLock(true, 50_000L, 20_000L, 10_000_000L))
         assertTrue(AppLockPolicy.shouldLock(true, 50_000L, null, 40_000L))
         assertTrue(AppLockPolicy.shouldLock(true, 10_000L, 20_000L, 15_000L))

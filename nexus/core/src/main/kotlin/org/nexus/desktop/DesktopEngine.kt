@@ -12,20 +12,20 @@ import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.storage.Vault
 
 /**
- * Desktop glue shared by the CLI and the GUI (phase D1).
+ * Pegamento de desktop conpartido entre la CLI y la GUI (fase D1).
  *
- * The protocol engine is the exact same [Messenger] the Android app runs;
- * only the master-key source and the local-address policy differ:
+ * El motor del protocolo es el mismo [Messenger] esacto k ejecuta la app de Android;
+ * solo cambian de donde sale la master-key y la politica de local-address:
  *
- * - Android wraps a random master key with the Android Keystore. Desktop has
- *   no equivalent hardware-backed store on all three OSes, so the 64-byte
- *   master key is derived from the user's password with PBKDF2-HMAC-SHA512
- *   (600,000 iterations, random 32-byte salt kept in a plain sidecar file).
- *   Consequence, stated plainly: whoever copies the data folder can attack
- *   the password offline; a weak password means a weak vault. There is no
- *   recovery if the password is lost.
- * - The contact card does not publish LAN addresses unless the user opts in
- *   (same default as Android phase 5C); relay addresses still travel in it.
+ * - Android envuelbe una master key aleatoria con el Android Keystore. Desktop
+ *   no tiene un almacen hardware-backed ekibalente en los tres OS, asi k la
+ *   master key de 64 bytes se deriba de la contraseña del usuario con
+ *   PBKDF2-HMAC-SHA512 (600,000 iteraciones, salt aleatorio de 32 bytes
+ *   guardado en un archivo sidecar normal). Consecuencia, dicha sin rodeos:
+ *   kien copie la carpeta de datos puede atacar la contraseña offline; una
+ *   contraseña debil es un vault debil. Si se pierde, no ay recuperacion.
+ * - La tarjeta de contacto no publica direcciones LAN si el usuario no lo
+ *   actiba (mismo default k Android fase 5C); las direcciones relay sigen en ella.
  */
 class DesktopEngine private constructor(
     val dataDir: File,
@@ -40,16 +40,16 @@ class DesktopEngine private constructor(
         const val ITERATIONS = 600_000
         private const val MASTER_KEY_BYTES = 64
 
-        /** Default data folder: ~/.nexus-desktop on Windows, macOS and Linux. */
+        /** Carpeta de datos por defecto: ~/.nexus-desktop en Windows, macOS y Linux. */
         fun defaultDataDir(): File =
             File(System.getProperty("user.home"), ".nexus-desktop")
 
         fun exists(dataDir: File): Boolean = File(dataDir, VAULT_FILE).exists()
 
         /**
-         * Opens (creating on first use) the encrypted vault in [dataDir].
-         * Throws [CryptoFailure] if the password does not open an existing
-         * vault. [publishLocalAddresses] mirrors the Android 5C opt-in.
+         * Abre (creandolo la primera bez k se usa) el vault cifrado en [dataDir].
+         * Lanza [CryptoFailure] si la contraseña no abre un vault k ya
+         * existe. [publishLocalAddresses] es como el opt-in de Android 5C.
          */
         fun open(
             dataDir: File,

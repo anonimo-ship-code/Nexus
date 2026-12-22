@@ -36,7 +36,7 @@ class StatePhase3Test {
             val aliceCardBefore = alice.myCard().toBytes()
             val result = alice.createBackup("pw", fast)
 
-            // A device with its own identity, contact and queued message.
+            // Un dispositibo con su propia identidad, su contacto y un mensaje en cola.
             val fresh = messenger("Nuevo", addresses); val carol = messenger("Carol")
             fresh.addContact(carol.myCard().toText())
             fresh.send(carol.myId, "no debe sobrevivir")
@@ -48,7 +48,7 @@ class StatePhase3Test {
             assertEquals(listOf("Bob"), fresh.contacts().map { it.alias })
             assertEquals(listOf("historial"), texts(fresh, bob.myId))
             assertEquals(emptyList<String>(), texts(fresh, carol.myId))
-            // Prekeys rotated on restore: same identity, new bundle.
+            // Las prekeys se rotan al restaurar: misma identidad, bundle nuebo.
             assertTrue(!aliceCardBefore.contentEquals(fresh.myCard().toBytes()))
         } finally { relays.forEach(RelayServer::stop) }
     }
@@ -58,8 +58,8 @@ class StatePhase3Test {
         val snapshot = ByteArray(4000) { (it * 7).toByte() }
         val phrase = BackupManager.generatePhrase()
         val shares = BackupManager.createShares(snapshot, phrase, "pw", fast)
-        // A fragment from another backup of the same phrase (different salt)
-        // plus a bit-flipped copy of a real one: recovery must skip both.
+        // Un fragmento de otro backup de la misma frase (con otro salt)
+        // mas una copia de uno de berdad con un bit bolteado: la recuperacion tiene k saltarse los dos.
         val foreign = BackupManager.createShares(snapshot, phrase, "pw", fast)
         val flipped = shares[0].copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
         val recovered = BackupManager.recover(
@@ -73,7 +73,7 @@ class StatePhase3Test {
         val snapshot = ByteArray(2000) { it.toByte() }
         val phrase = BackupManager.generatePhrase()
         val shares = BackupManager.createShares(snapshot, phrase, "pw", fast)
-        // Rewrite k=3 -> k=2 in every fragment header: metadata is in the AAD now.
+        // Reescribir k=3 -> k=2 en la cabecera de cada fragmento: aora los metadatos ban en el AAD.
         val tampered = shares.map { share ->
             val f = Wire.split(share).toMutableList()
             f[2] = byteArrayOf(2, f[2][1], f[2][2])
@@ -132,7 +132,7 @@ class StatePhase3Test {
             val group = admin.createGroup("G", listOf(bob.myId, carol.myId))
             admin.flush(); bob.poll(); carol.poll()
             bob.acceptGroup(group); carol.acceptGroup(group)
-            // Epoch 2 reaches Bob but not Carol; her epoch-1 text must be refused.
+            // La epoch 2 yega a Bob pero no a Carol; su texto de epoch-1 tiene k ser rechazado.
             admin.addGroupMember(group, dave.myId)
             admin.flush(); bob.poll()
             carol.sendGroup(group, "epoca vieja"); carol.flush(); bob.poll()

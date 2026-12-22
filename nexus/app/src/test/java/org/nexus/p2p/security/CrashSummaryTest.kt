@@ -16,8 +16,8 @@ class CrashSummaryTest {
 
     @Test
     fun messageLikeClassNamesAreDropped() {
-        // Anything that is not a plain class name (spaces, colons, text)
-        // must never reach the crash file.
+        // Cualkier cosa k no sea un nombre de clase normal (espacios, dos puntos, texto)
+        // no tiene k yegar nunca al archivo de crash.
         assertEquals(
             "time=1970-01-01T00:00:00Z\nerror=UnknownError\n",
             CrashSummary.format(0L, "IllegalStateException: secreto del mensaje")

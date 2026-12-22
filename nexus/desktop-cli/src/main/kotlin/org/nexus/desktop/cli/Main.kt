@@ -7,11 +7,11 @@ import org.nexus.p2p.messaging.MessageStatus
 import org.nexus.p2p.relay.RelayServer
 
 /**
- * Nexus desktop CLI (phase D1). Same protocol and vault format as Android;
- * a desktop identity is its own identity (it does not clone the phone's).
+ * Nexus desktop CLI (fase D1). Mismo protocolo y formato de vault k Android;
+ * una identidad de desktop es su propia identidad (no clona la del movil).
  *
- * Password: NEXUS_PASSWORD env var, else an interactive prompt. Never pass
- * it as a command-line argument (it would leak into shell history/ps).
+ * Contraseña: la env var NEXUS_PASSWORD, y si no un prompt interactibo. Nunca la
+ * pases como argumento command-line (se filtraria al shell history/ps).
  */
 fun main(args: Array<String>) {
     val opts = Options.parse(args)
@@ -67,7 +67,7 @@ private fun run(engine: DesktopEngine, opts: Options) {
             engine.start()
             try {
                 val msg = m.send(contact.id, text)
-                // Give the worker a chance to deposit via relay/direct TCP.
+                // Dejar k el worker tenga tiempo de depositar por relay/direct TCP.
                 val deadline = System.currentTimeMillis() + (opts.flag("wait")?.toLongOrNull()?.times(1000)
                     ?: 15_000L)
                 while (System.currentTimeMillis() < deadline) {

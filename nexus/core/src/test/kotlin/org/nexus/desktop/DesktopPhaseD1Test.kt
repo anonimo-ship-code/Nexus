@@ -9,7 +9,7 @@ import org.junit.Test
 import org.nexus.p2p.relay.RelayServer
 import org.nexus.p2p.security.CryptoFailure
 
-/** Phase D1: desktop vault (password master key) + Android-compatible exchange. */
+/** Fase D1: vault de desktop (master key con contraseña) + intercambio conpatible con Android. */
 class DesktopPhaseD1Test {
 
     private fun tempDir(): File = Files.createTempDirectory("nexus-desktop-test").toFile()
@@ -25,7 +25,7 @@ class DesktopPhaseD1Test {
             DesktopEngine.open(dir, "wrong password".toCharArray())
             fail("wrong password must not open the vault")
         } catch (expected: CryptoFailure) {
-            // expected
+            // lo esperao
         }
     }
 
@@ -43,7 +43,7 @@ class DesktopPhaseD1Test {
                 val s = engine.messenger.settings()
                 engine.messenger.updateSettings(alias, 0, listOf("127.0.0.1:$port"), s.extraAddresses)
             }
-            // Card v2 exchange exactly as with Android (text form).
+            // Intercambio Card v2 esactamente igual k con Android (en forma de texto).
             val bobContact = alice.messenger.addContact(bob.messenger.myCard().toText())
             val aliceContact = bob.messenger.addContact(alice.messenger.myCard().toText())
             alice.start(); bob.start()

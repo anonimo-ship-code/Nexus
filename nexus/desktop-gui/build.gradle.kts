@@ -18,8 +18,8 @@ compose.desktop {
     application {
         mainClass = "org.nexus.desktop.gui.MainKt"
         nativeDistributions {
-            // jpackage: MSI on Windows, DMG on macOS, DEB on Linux.
-            // Each installer must be built on its own OS (CI matrix does).
+            // jpackage: MSI en Windows, DMG en macOS, DEB en Linux.
+            // Cada instalador se tiene k construir en su propio OS (lo ace la CI matrix).
             targetFormats(
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi,
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Dmg,

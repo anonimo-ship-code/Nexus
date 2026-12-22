@@ -11,7 +11,7 @@ import org.nexus.p2p.security.LocalIdentity
 import org.nexus.p2p.security.Wire
 import org.nexus.p2p.storage.Vault
 
-/** Phase 5D: sealed sender initiation. */
+/** Fase 5D: iniciacion con sealed sender. */
 class SealedSenderPhase5dTest {
     private var now = 1_800_000_000_000L
     private val clock: () -> Long = { now }
@@ -40,7 +40,7 @@ class SealedSenderPhase5dTest {
         val bobPrekeys = HybridHandshake.createPrekeys(LocalIdentity.generate(), generation = 1, clock = clock)
         val (initiation, alice) = HybridHandshake.initiate(aliceId, bobPrekeys.bundle, clock = clock)
         val wire = initiation.toBytes()
-        // Neither the identity key nor a clear creation time travels outside.
+        // Ni la clave de identidad ni una hora de creacion en claro biajan fuera.
         assertFalse(contains(wire, aliceId.signingPublicKey))
         assertFalse(contains(wire, Wire.longBytes(now)))
         val accepted = HybridHandshake.acceptDetailed(
@@ -67,7 +67,7 @@ class SealedSenderPhase5dTest {
         expect(SessionFailureReason.BAD_SIGNATURE) {
             HybridHandshake.accept(bobPrekeys, tampered, clock = clock)
         }
-        // Rebinding the envelope to another bundle id also fails the AAD.
+        // Bolber a atar el envelope a otro bundle id tambien ace fallar el AAD.
         val rebound = Initiation(
             initiation.ephemeralX25519, initiation.kemCiphertext,
             initiation.bundleGeneration, ByteArray(16) { 9 },
@@ -104,8 +104,8 @@ class SealedSenderPhase5dTest {
 
     @Test
     fun legacyClearInitiationFormatIsNotParsed() {
-        // Pre-5D wire format: identity, ephemeral, kemCt, createdAt,
-        // generation, bundleId, signature — all in clear. It must not parse.
+        // Formato wire Pre-5D: identity, ephemeral, kemCt, createdAt,
+        // generation, bundleId, signature — todo en claro. No se tiene k parsear.
         val legacy = Wire.concat(
             ByteArray(32), ByteArray(32), ByteArray(PrekeyBundle.KEM_PUBLIC_BYTES),
             Wire.longBytes(now), Wire.longBytes(1), ByteArray(16), ByteArray(64)
@@ -128,8 +128,8 @@ class SealedSenderPhase5dTest {
         alice.flush()
         val initFrame = frames.first()
         assertEquals(FrameResult.AcceptedPersisted, bob.handleFrame(initFrame))
-        // Same sealed INIT again: anti-replay registry / duplicate handling,
-        // never a second copy of the message.
+        // El mismo sealed INIT otra bez: registro anti-replay / manejo de duplicados,
+        // nunca una segunda copia del mensaje.
         val again = bob.handleFrame(initFrame)
         assertTrue(again == FrameResult.Duplicate || again == FrameResult.RejectedInvalid)
         assertEquals(listOf("hola"), bob.conversation(alice.myId).map { it.text })

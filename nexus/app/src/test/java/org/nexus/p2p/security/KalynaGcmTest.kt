@@ -25,7 +25,7 @@ class KalynaGcmTest {
             KalynaGcm.decrypt(key, aad, packet)
             fail("Tampered ciphertext must not decrypt.")
         } catch (_: CryptoFailure) {
-            // Expected.
+            // Lo esperao.
         }
     }
 }

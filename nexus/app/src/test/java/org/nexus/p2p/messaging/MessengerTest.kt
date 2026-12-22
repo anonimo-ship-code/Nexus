@@ -23,7 +23,7 @@ class MessengerTest {
         return m
     }
 
-    /** Starts listening and returns the card others should add. */
+    /** Empieza a escuchar y devuelbe la tarjeta k los demas tienen k añadir. */
     private fun online(m: Messenger): ContactCard { m.start(); return m.myCard() }
 
     private fun pair(a: Messenger, b: Messenger) {
@@ -64,14 +64,14 @@ class MessengerTest {
     fun messagesQueuedWhileOfflineAreDeliveredWhenThePeerComesBack() {
         val alice = messenger("Alice"); val bob = messenger("Bob")
         online(alice)
-        pair(alice, bob) // bob is not listening yet, so alice's card for him has a dead port
+        pair(alice, bob) // bob todabia no esta escuchando, asi k la tarjeta de alice para el tiene un puerto muerto
         alice.send(bob.myId, "uno"); alice.send(bob.myId, "dos")
         Thread.sleep(300)
         assertEquals(MessageStatus.QUEUED, alice.conversation(bob.myId).first().status)
 
         bob.start()
         try {
-            alice.addContact(bob.myCard().toText()) // fresh card with the real port
+            alice.addContact(bob.myCard().toText()) // tarjeta nueba con el puerto de verdad
             waitFor("bob gets both") { texts(bob, alice.myId).toSet() == setOf("uno", "dos") }
         } finally { alice.stop(); bob.stop() }
     }
@@ -82,7 +82,7 @@ class MessengerTest {
         val relayAddress = "127.0.0.1:${relay.boundPort}"
         val alice = messenger("Alice", listOf(relayAddress)); val bob = messenger("Bob", listOf(relayAddress))
         try {
-            // Neither side listens: cards carry only the relay (dead tcp ports are fine).
+            // Ningun lado escucha: las tarjetas solo lleban el relay (los puertos tcp muertos dan igual).
             pair(alice, bob)
             alice.send(bob.myId, "por el rele")
             alice.flush()
@@ -92,7 +92,7 @@ class MessengerTest {
             bob.send(alice.myId, "respuesta")
             bob.flush(); alice.poll()
             assertEquals(listOf("por el rele", "respuesta"), texts(alice, bob.myId))
-            alice.flush(); bob.poll() // alice's delivery receipt
+            alice.flush(); bob.poll() // el acuse de recivo de alice
             assertEquals(MessageStatus.DELIVERED, alice.conversation(bob.myId).first().status)
         } finally { relay.stop() }
     }
@@ -122,7 +122,7 @@ class MessengerTest {
             alice.send(bob.myId, "antes")
             waitFor("bob gets it") { texts(bob, alice.myId) == listOf("antes") }
         } finally { bob.stop() }
-        assertFalse(String(file.readBytes(), Charsets.ISO_8859_1).contains("antes")) // ciphertext only
+        assertFalse(String(file.readBytes(), Charsets.ISO_8859_1).contains("antes")) // solo ciphertext
 
         val bobAgain = Messenger(Vault(file, key), { listOf("127.0.0.1") }, clock)
         assertEquals(listOf("antes"), texts(bobAgain, alice.myId))
@@ -155,14 +155,14 @@ class MessengerTest {
         val all = listOf(admin, bob, carol)
         fun pump() { repeat(3) { all.forEach { it.flush() }; all.forEach { it.poll() } } }
         try {
-            // Admin knows both; bob and carol only know the admin (they meet through the group).
+            // El admin conose a los dos; bob y carol solo conosen al admin (se encuentran a traves del grupo).
             admin.addContact(bob.myCard().toText()); admin.addContact(carol.myCard().toText())
             bob.addContact(admin.myCard().toText()); carol.addContact(admin.myCard().toText())
 
             val group = admin.createGroup("Equipo", listOf(bob.myId, carol.myId))
             pump()
-            // Phase 3: invitation stays pending until accepted, and group
-            // membership does not create a direct contact.
+            // Fase 3: la invitacion se keda pendiente asta k se acepta, y ser del grupo
+            // no crea un contacto directo.
             assertEquals(emptyList<String>(), bob.groups().map { it.name })
             assertEquals(listOf("Equipo"), bob.pendingGroups().map { it.name })
             assertNull(bob.contact(carol.myId))

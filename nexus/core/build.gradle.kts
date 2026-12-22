@@ -2,11 +2,11 @@ plugins {
     id("org.jetbrains.kotlin.jvm")
 }
 
-// Phase D1: the desktop core compiles the SAME pure-JVM sources the Android
-// app uses, in place. Nothing is moved and nothing is duplicated, so the
-// wire protocol (card v2, sealed sender, epoch ratchet, padding, relay v2)
-// cannot drift between Android and desktop. Only Android-bound files are
-// left out: UI, service, Bluetooth mesh transport and the Keystore wrapper.
+// Fase D1: el core de desktop compila las MISMAS fuentes pure-JVM k usa la app de
+// Android, en su sitio. No se muebe nada ni se duplica nada, asi k el
+// protocolo wire (card v2, sealed sender, epoch ratchet, padding, relay v2)
+// no se puede desbiar entre Android y desktop. Solo se dejan fuera los archivos
+// atados a Android: UI, service, transporte mesh por Bluetooth y el wrapper de Keystore.
 sourceSets {
     main {
         kotlin {

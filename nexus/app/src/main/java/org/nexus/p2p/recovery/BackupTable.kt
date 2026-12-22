@@ -361,6 +361,20 @@ object EntradasTabla {
         ahora: Long,
         caducaGuarda: Long
     ): Boolean = try {
+        // Fase 7E: tambien vale el token de reparacion pre-firmado por el
+        // dueño (NXB3RT, sin guardian concreto pero con maximo de usos). K
+        // de verdad falten replicas i keden usos lo comprueva el guardian
+        // nuevo contra su tabla antes de guardar; aqui solo la firma i k
+        // autoriza esta parte exacta asta una fecha k cubra el GUARDA.
+        val reparacion = TokensReparacion.parse(token)
+        if (reparacion != null) {
+            reparacion.numeroCopia.contentEquals(numeroCopia) &&
+                reparacion.claveDueno.contentEquals(claveDueno) &&
+                reparacion.epoca == epoca && reparacion.franja == franja &&
+                reparacion.indice == indice &&
+                reparacion.hashParte.contentEquals(hashParte) &&
+                reparacion.caducaEn > ahora && reparacion.caducaEn >= caducaGuarda
+        } else {
         val t = Wire.split(token, maxFields = 10, maxFieldBytes = 64)
         t.size == 10 && Wire.string(t[0]) == "NXB3T" &&
             t[1].contentEquals(numeroCopia) && t[2].contentEquals(claveDueno) &&
@@ -372,6 +386,7 @@ object EntradasTabla {
             t[8].size == 8 && Wire.toLong(t[8]) > ahora && Wire.toLong(t[8]) >= caducaGuarda &&
             t[9].size == 64 &&
             IdentityVerifier.verify(claveDueno, Wire.concat(t.dropLast(1)), t[9])
+        }
     } catch (_: Exception) {
         false
     }

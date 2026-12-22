@@ -1,37 +1,47 @@
 /* SPDX-License-Identifier: CC0-1.0
- * ML-KEM-1024 (FIPS 203) for Nexus Desktop Lite. Written from the FIPS 203
- * specification for this project; no third-party code.
+ * ML-KEM-1024 (FIPS 203) para Nexus Desktop Lite. Echo desde la
+ * especificacion FIPS 203 para este proyecto; nada de codigo de
+ * terceros.
  *
- * Parameter set ML-KEM-1024: n = 256, q = 3329, k = 4, eta1 = eta2 = 2,
- * du = 11, dv = 5. Encoded sizes: ek 1568, dk 3168, ct 1568, ss 32.
+ * Conjunto de parametros ML-KEM-1024: n = 256, q = 3329, k = 4,
+ * eta1 = eta2 = 2, du = 11, dv = 5. Tamaños codificados: ek 1568,
+ * dk 3168, ct 1568, ss 32.
  *
- * This is the FIPS 203 *internal* interface behind the deterministic-coins
- * API in crypto.h: KeyGen_internal(d || z), Encaps_internal(ek, m) and
- * Decaps_internal(dk, c). Randomness generation (d, z, m from the platform
- * CSPRNG) is the caller's job, as everywhere in this core.
+ * Esto es la interfaz *interna* de FIPS 203 ke ay detras de la API con
+ * coins deterministas de crypto.h: KeyGen_internal(d || z),
+ * Encaps_internal(ek, m) i Decaps_internal(dk, c). Generar la
+ * aleatoriedad (d, z, m desde el CSPRNG de la plataforma) es trabajo
+ * del ke llama, como en todo este nucleo.
  *
- * Checks and failure behaviour (FIPS 203 Sections 7.2/7.3):
- *  - Encaps performs the encapsulation-key check: every 12-bit coefficient
- *    of ek's polynomial part must be < q, else NL_ERR_INVALID and the
- *    outputs are zeroed. All coefficients are scanned (no early exit).
- *  - Decaps performs the decapsulation-key check: the stored H(ek) field
- *    must equal SHA3-256 of dk's ek field, else NL_ERR_INVALID and the
- *    output is zeroed. (Length/type checks are fixed by the API sizes.)
- *  - A ciphertext that fails re-encryption comparison yields the implicit
- *    rejection value J(z || c), selected in constant time; decaps still
- *    returns NL_OK, per FIPS 203.
- *  - NULL arguments return NL_ERR_INVALID with any non-NULL output zeroed.
+ * Comprovaciones i ke pasa si algo falla (FIPS 203 Sections 7.2/7.3):
+ *  - Encaps hace la comprovacion de la clave de encapsulacion: cada
+ *    coeficiente de 12 bits de la parte polinomica de ek tiene ke ser
+ *    < q, si no NL_ERR_INVALID i las salidas se ponen a cero. Se miran
+ *    todos los coeficientes (sin salir antes de tiempo).
+ *  - Decaps hace la comprovacion de la clave de desencapsulacion: el
+ *    campo H(ek) guardado tiene ke ser igual al SHA3-256 del campo ek
+ *    de dk, si no NL_ERR_INVALID i la salida se pone a cero. (Las
+ *    comprovaciones de longitud/tipo ya vienen fijadas por los tamaños
+ *    de la API.)
+ *  - Un ciphertext ke no pasa la comparacion al volver a cifrar da el
+ *    valor de rechazo implicito J(z || c), elegido en tiempo constante;
+ *    decaps aun asi debuelve NL_OK, segun FIPS 203.
+ *  - Los argumentos NULL debuelven NL_ERR_INVALID con cualkier salida
+ *    no NULL puesta a cero.
  *
- * No allocation, no global state. Coefficients are held reduced mod q in
- * uint16_t; the matrix A-hat is regenerated one polynomial at a time from
- * rho instead of being stored, keeping stack use to a few KiB. Secret
- * intermediates (sigma, s/e/y vectors, r, m', K/K-bar, the local dk copy)
- * are wiped before return. Outputs are assembled in local buffers and
- * copied out at the end, so an output may alias an input buffer.
+ * Sin asignacion, sin estado global. Los coeficientes se guardan
+ * reducidos mod q en uint16_t; la matriz A-hat se buelve a generar de
+ * un polinomio cada vez desde rho en vez de guardarla, i asi el uso de
+ * pila se keda en unos pocos KiB. Los intermedios secretos (sigma,
+ * vectores s/e/y, r, m', K/K-bar, la copia local de dk) se borran
+ * antes de volver. Las salidas se montan en buffers locales i se
+ * copian fuera al final, asi una salida puede ser el mismo buffer ke
+ * una entrada.
  *
- * Verified against the NIST ACVP ML-KEM-1024 vectors (keyGen, encaps,
- * decaps incl. modified ciphertexts, and both key-check groups); see the
- * test fragment/report accompanying this file's introduction. */
+ * Verificado contra los vectores NIST ACVP de ML-KEM-1024 (keyGen,
+ * encaps, decaps incl. ciphertexts modificados, i los dos grupos de
+ * comprovacion de clave); ver el fragmento de test/informe ke acompaña
+ * a la introduccion de este archivo. */
 #include "nexus_lite/crypto.h"
 
 #include <string.h>
@@ -40,10 +50,10 @@
 
 #define NL_Q 3329
 #define NL_K 4
-#define NL_ETA 2 /* eta1 == eta2 == 2 for ML-KEM-1024 */
+#define NL_ETA 2 /* eta1 == eta2 == 2 para ML-KEM-1024 */
 #define NL_DU 11
 #define NL_DV 5
-/* ByteEncode12 of one polynomial; ek = k polys || rho, dk = dkPKE || ek
+/* ByteEncode12 de un polinomio; ek = k polys || rho, dk = dkPKE || ek
  * || H(ek) || z, ct = ByteEncode_du(u) || ByteEncode_dv(v). */
 #define NL_POLY12_BYTES 384
 #define NL_EK_POLY_BYTES (NL_K * NL_POLY12_BYTES) /* 1536 */
@@ -54,7 +64,7 @@
 typedef uint16_t nl_poly[256];
 typedef nl_poly nl_vec[NL_K];
 
-/* ---- modular helpers (inputs reduced mod q unless stated) ------------ */
+/* ---- helpers modulares (entradas reducidas mod q si no se dice otra cosa) - */
 
 static uint16_t addmod(uint16_t a, uint16_t b) {
     uint16_t s = (uint16_t)(a + b);
@@ -71,8 +81,9 @@ static uint16_t mulmod(uint16_t a, uint16_t b) {
 }
 
 /* ---- NTT (FIPS 203 Algorithms 9-11), zeta = 17 ------------------------ */
-/* Zeta powers are recomputed into a small local table per call instead of
- * embedding a magic constant table: zp[e] = 17^e mod q. */
+/* Las potencias de zeta se buelven a calcular en una tablita local en
+ * cada llamada en vez de meter una tabla de constantes magicas:
+ * zp[e] = 17^e mod q. */
 
 static void zeta_powers(uint16_t zp[256]) {
     int i;
@@ -90,7 +101,7 @@ static unsigned bitrev7(unsigned i) {
     return r;
 }
 
-/* Algorithm 9: NTT. Input coefficients reduced mod q. */
+/* Algorithm 9: NTT. Coeficientes de entrada reducidos mod q. */
 static void poly_ntt(nl_poly f) {
     uint16_t zp[256];
     unsigned i = 1;
@@ -110,7 +121,7 @@ static void poly_ntt(nl_poly f) {
     nl_wipe(zp, sizeof(zp));
 }
 
-/* Algorithm 10: inverse NTT. The final scaling is by 128^{-1} mod q =
+/* Algorithm 10: NTT inversa. El escalado final es por 128^{-1} mod q =
  * 3303 (3303 * 128 = 127 * 3329 + 1). */
 static void poly_ntt_inv(nl_poly f) {
     uint16_t zp[256];
@@ -132,8 +143,8 @@ static void poly_ntt_inv(nl_poly f) {
     nl_wipe(zp, sizeof(zp));
 }
 
-/* acc += MultiplyNTTs(a, b) (Algorithm 11 with BaseCaseMultiply,
- * gamma_i = 17^{2*BitRev7(i)+1}). a, b, acc reduced mod q. */
+/* acc += MultiplyNTTs(a, b) (Algorithm 11 con BaseCaseMultiply,
+ * gamma_i = 17^{2*BitRev7(i)+1}). a, b, acc reducidos mod q. */
 static void poly_mul_ntt_acc(nl_poly acc, const nl_poly a, const nl_poly b) {
     uint16_t zp[256];
     int i;
@@ -150,11 +161,12 @@ static void poly_mul_ntt_acc(nl_poly acc, const nl_poly a, const nl_poly b) {
     nl_wipe(zp, sizeof(zp));
 }
 
-/* ---- sampling --------------------------------------------------------- */
+/* ---- muestreo --------------------------------------------------------- */
 
-/* Algorithm 7 (SampleNTT): rejection-sample one polynomial from
- * XOF = SHAKE128(rho || j || i). Callers pass the two index bytes in the
- * order FIPS 203 prescribes for the matrix entry they want. */
+/* Algorithm 7 (SampleNTT): muestrea por rechazo un polinomio desde
+ * XOF = SHAKE128(rho || j || i). El ke llama pasa los dos bytes de
+ * indice en el orden ke manda FIPS 203 para la entrada de la matriz ke
+ * kiere. */
 static void sample_ntt(nl_poly a, const uint8_t rho[32], uint8_t b0,
                        uint8_t b1) {
     nl_keccak_ctx ctx;
@@ -175,8 +187,8 @@ static void sample_ntt(nl_poly a, const uint8_t rho[32], uint8_t b0,
     nl_wipe(&ctx, sizeof(ctx));
 }
 
-/* Algorithm 8 (SamplePolyCBD) with eta = 2, fed by
- * PRF = SHAKE256(seed || nonce, 64*eta). Output reduced mod q. */
+/* Algorithm 8 (SamplePolyCBD) con eta = 2, alimentado por
+ * PRF = SHAKE256(seed || nonce, 64*eta). Salida reducida mod q. */
 static void sample_cbd(nl_poly f, const uint8_t seed[32], uint8_t nonce) {
     uint8_t input[33];
     uint8_t buf[64 * NL_ETA];
@@ -185,23 +197,24 @@ static void sample_cbd(nl_poly f, const uint8_t seed[32], uint8_t nonce) {
     input[32] = nonce;
     nl_shake256(buf, sizeof(buf), input, sizeof(input));
     for (i = 0; i < 256; i++) {
-        /* Bits 4i..4i+3 of buf, LSB-first within each byte. */
+        /* Bits 4i..4i+3 de buf, LSB primero dentro de cada byte. */
         unsigned byte = (unsigned)i / 2u;
         unsigned shift = (unsigned)(i % 2) * 4u;
         unsigned nibble = (buf[byte] >> shift) & 0x0fu;
         int x = (int)(nibble & 1u) + (int)((nibble >> 1) & 1u);
         int y = (int)((nibble >> 2) & 1u) + (int)((nibble >> 3) & 1u);
-        f[i] = (uint16_t)(x - y + NL_Q); /* x-y in [-2,2]; +q then fix */
+        f[i] = (uint16_t)(x - y + NL_Q); /* x-y en [-2,2]; +q i luego se arregla */
         if (f[i] >= NL_Q) f[i] = (uint16_t)(f[i] - NL_Q);
     }
     nl_wipe(input, sizeof(input));
     nl_wipe(buf, sizeof(buf));
 }
 
-/* ---- ByteEncode / ByteDecode (Algorithms 5 and 6) --------------------- */
-/* Generic LSB-first bit packing for d in {1, 5, 11, 12}; encoded length
- * is 32*d bytes. Decode returns raw d-bit values (for d = 12 these may
- * be >= q; the encapsulation-key check relies on seeing them raw). */
+/* ---- ByteEncode / ByteDecode (Algorithms 5 i 6) ----------------------- */
+/* Empaquetado de bits generico LSB primero para d en {1, 5, 11, 12};
+ * la longitud codificada es 32*d bytes. Decode debuelve valores en
+ * crudo de d bits (para d = 12 pueden ser >= q; la comprovacion de la
+ * clave de encapsulacion depende de verlos en crudo). */
 
 static void byte_encode(uint8_t *out, const nl_poly f, unsigned d) {
     uint32_t acc = 0;
@@ -238,9 +251,9 @@ static void byte_decode(nl_poly f, const uint8_t *in, unsigned d) {
 }
 
 /* ---- Compress / Decompress (FIPS 203 Section 4.2.1) ------------------- */
-/* Compress_d(x) = round(2^d * x / q) mod 2^d. q is odd, so no exact tie
- * can occur and adding q/2 before dividing implements the rounding.
- * Decompress_d(y) = round(q * y / 2^d). */
+/* Compress_d(x) = round(2^d * x / q) mod 2^d. q es impar, asi ke no
+ * puede aver empate esacto i sumar q/2 antes de dividir hace el
+ * redondeo. Decompress_d(y) = round(q * y / 2^d). */
 
 static uint16_t compress_d(uint16_t x, unsigned d) {
     uint32_t v = (((uint32_t)x << d) + NL_Q / 2) / NL_Q;
@@ -253,7 +266,7 @@ static uint16_t decompress_d(uint16_t y, unsigned d) {
 
 /* ---- K-PKE (Algorithms 13-15) ----------------------------------------- */
 
-/* Algorithm 13. ek_pke (1568) and dk_pke (1536) are caller buffers. */
+/* Algorithm 13. ek_pke (1568) i dk_pke (1536) son buffers del ke llama. */
 static void kpke_keygen(uint8_t *ek_pke, uint8_t *dk_pke,
                         const uint8_t d[32]) {
     uint8_t g_in[33];
@@ -265,7 +278,7 @@ static void kpke_keygen(uint8_t *ek_pke, uint8_t *dk_pke,
     int i, j, c;
 
     memcpy(g_in, d, 32);
-    g_in[32] = NL_K; /* domain separator: (rho, sigma) = G(d || k) */
+    g_in[32] = NL_K; /* separador de dominio: (rho, sigma) = G(d || k) */
     nl_sha3_512(g_out, g_in, sizeof(g_in));
     rho = g_out;
     sigma = g_out + 32;
@@ -273,11 +286,11 @@ static void kpke_keygen(uint8_t *ek_pke, uint8_t *dk_pke,
     for (i = 0; i < NL_K; i++) sample_cbd(s[i], sigma, nonce++);
     for (i = 0; i < NL_K; i++) sample_cbd(e[i], sigma, nonce++);
     for (i = 0; i < NL_K; i++) {
-        poly_ntt(s[i]); /* s becomes s-hat */
-        poly_ntt(e[i]); /* e becomes e-hat */
+        poly_ntt(s[i]); /* s se convierte en s-hat */
+        poly_ntt(e[i]); /* e se convierte en e-hat */
     }
     /* t-hat = A-hat o s-hat + e-hat, A-hat[i][j] = SampleNTT(rho||j||i),
-     * generated one polynomial at a time. */
+     * generado de un polinomio cada vez. */
     for (i = 0; i < NL_K; i++) {
         for (c = 0; c < 256; c++) that[i][c] = e[i][c];
         for (j = 0; j < NL_K; j++) {
@@ -299,10 +312,10 @@ static void kpke_keygen(uint8_t *ek_pke, uint8_t *dk_pke,
     nl_wipe(a, sizeof(a));
 }
 
-/* Algorithm 14. that is the already-decoded, already-checked t-hat from
- * ek; rho is ek's trailing 32 bytes. m is the 32-byte message, r the
- * 32-byte encryption randomness. */
-static void kpke_encrypt(uint8_t *ct, nl_vec that /* not modified */, const uint8_t rho[32],
+/* Algorithm 14. that es el t-hat de ek ya decodificado i ya
+ * comprovado; rho son los ultimos 32 bytes de ek. m es el mensaje de
+ * 32 bytes, r la aleatoriedad de cifrado de 32 bytes. */
+static void kpke_encrypt(uint8_t *ct, nl_vec that /* no se modifica */, const uint8_t rho[32],
                          const uint8_t m[32], const uint8_t r[32]) {
     nl_vec y, u;
     nl_poly e2, v, a, tmp;
@@ -310,13 +323,13 @@ static void kpke_encrypt(uint8_t *ct, nl_vec that /* not modified */, const uint
     int i, j, c;
 
     for (i = 0; i < NL_K; i++) sample_cbd(y[i], r, nonce++);
-    /* e1 is sampled into u (added after the inverse NTT), e2 into v. */
+    /* e1 se muestrea dentro de u (se suma despues de la NTT inversa), e2 dentro de v. */
     for (i = 0; i < NL_K; i++) sample_cbd(u[i], r, nonce++);
     sample_cbd(e2, r, nonce);
-    for (i = 0; i < NL_K; i++) poly_ntt(y[i]); /* y becomes y-hat */
+    for (i = 0; i < NL_K; i++) poly_ntt(y[i]); /* y se convierte en y-hat */
 
-    /* u_i = NTT^-1(sum_j A-hat[j][i] o y-hat_j) + e1_i, where
-     * A-hat[j][i] = SampleNTT(rho || i || j) (transpose of keygen). */
+    /* u_i = NTT^-1(sum_j A-hat[j][i] o y-hat_j) + e1_i, donde
+     * A-hat[j][i] = SampleNTT(rho || i || j) (traspuesta de keygen). */
     for (i = 0; i < NL_K; i++) {
         for (c = 0; c < 256; c++) tmp[c] = 0;
         for (j = 0; j < NL_K; j++) {
@@ -350,9 +363,10 @@ static void kpke_encrypt(uint8_t *ct, nl_vec that /* not modified */, const uint
     nl_wipe(tmp, sizeof(tmp));
 }
 
-/* Algorithm 15. dk_pke points into the caller's dk; decoded s-hat
- * coefficients are reduced mod q (a tampered dk_pke is not separately
- * checked by FIPS 203; reduction keeps arithmetic in range). */
+/* Algorithm 15. dk_pke apunta dentro del dk del ke llama; los
+ * coeficientes s-hat decodificados se reducen mod q (un dk_pke
+ * manipulado no lo comprueva FIPS 203 por separado; la reduccion
+ * mantiene la aritmetica dentro de rango). */
 static void kpke_decrypt(uint8_t m[32], const uint8_t *dk_pke,
                          const uint8_t *ct) {
     nl_vec u;
@@ -385,9 +399,10 @@ static void kpke_decrypt(uint8_t m[32], const uint8_t *dk_pke,
     nl_wipe(tmp, sizeof(tmp));
 }
 
-/* Decode ek's t-hat and run the encapsulation-key modulus check
- * (FIPS 203 Section 7.2): returns 1 iff every coefficient is < q.
- * Scans all coefficients regardless of where a bad one sits. */
+/* Decodifica el t-hat de ek i hace la comprovacion de modulo de la
+ * clave de encapsulacion (FIPS 203 Section 7.2): debuelve 1 solo si
+ * todos los coeficientes son < q. Mira todos los coeficientes este
+ * donde este el malo. */
 static int decode_ek_checked(nl_vec that, const uint8_t *ek) {
     unsigned bad = 0;
     int i, c;
@@ -399,7 +414,7 @@ static int decode_ek_checked(nl_vec that, const uint8_t *ek) {
     return bad == 0;
 }
 
-/* ---- ML-KEM internal interface (Algorithms 16-18) --------------------- */
+/* ---- interfaz interna ML-KEM (Algorithms 16-18) ----------------------- */
 
 nl_status nl_mlkem1024_keypair_from_coins(
     uint8_t public_key[NL_MLKEM1024_PUBLIC_BYTES],
@@ -414,7 +429,7 @@ nl_status nl_mlkem1024_keypair_from_coins(
     if (public_key == NULL || private_key == NULL || coins == NULL)
         return NL_ERR_INVALID;
 
-    /* Copy coins first so outputs may alias the coins buffer. */
+    /* Copia primero las coins, asi las salidas pueden ser el mismo buffer ke las coins. */
     memcpy(d, coins, 32);
     memcpy(z, coins + 32, 32);
 
@@ -453,10 +468,10 @@ nl_status nl_mlkem1024_encaps_with_coins(
 
     if (!decode_ek_checked(that, public_key)) {
         nl_wipe(that, sizeof(that));
-        return NL_ERR_INVALID; /* outputs already zeroed */
+        return NL_ERR_INVALID; /* salidas ya puestas a cero */
     }
 
-    memcpy(g_in, coins, 32); /* m; copied before any output write */
+    memcpy(g_in, coins, 32); /* m; copiado antes de escribir ninguna salida */
     nl_sha3_256(g_in + 32, public_key, NL_MLKEM1024_PUBLIC_BYTES);
     nl_sha3_512(g_out, g_in, sizeof(g_in)); /* (K, r) = G(m || H(ek)) */
     kpke_encrypt(ct, that, public_key + NL_EK_POLY_BYTES, g_in, g_out + 32);
@@ -482,7 +497,7 @@ nl_status nl_mlkem1024_decaps(
     uint8_t m[32];
     uint8_t g_in[64];  /* m' || H(ek) */
     uint8_t g_out[64]; /* K' || r' */
-    uint8_t k_bar[32]; /* J(z || c), implicit rejection value */
+    uint8_t k_bar[32]; /* J(z || c), valor de rechazo implicito */
     uint8_t ct2[NL_MLKEM1024_CIPHERTEXT_BYTES];
     uint8_t ss[NL_MLKEM1024_SHARED_SECRET_BYTES];
     nl_vec that;
@@ -494,12 +509,12 @@ nl_status nl_mlkem1024_decaps(
     if (shared_secret == NULL || private_key == NULL || ciphertext == NULL)
         return NL_ERR_INVALID;
 
-    /* Decapsulation-key check (FIPS 203 Section 7.3): stored H(ek) must
-     * match the ek embedded in dk. */
+    /* Comprovacion de la clave de desencapsulacion (FIPS 203 Section
+     * 7.3): el H(ek) guardado tiene ke coincidir con el ek metido en dk. */
     nl_sha3_256(h_computed, ek, NL_MLKEM1024_PUBLIC_BYTES);
     if (!nl_ct_equal(h_computed, h_stored, 32)) {
         nl_wipe(h_computed, sizeof(h_computed));
-        return NL_ERR_INVALID; /* output already zeroed */
+        return NL_ERR_INVALID; /* salida ya puesta a cero */
     }
 
     kpke_decrypt(m, dk_pke, ciphertext);
@@ -507,8 +522,8 @@ nl_status nl_mlkem1024_decaps(
     memcpy(g_in + 32, h_stored, 32);
     nl_sha3_512(g_out, g_in, sizeof(g_in)); /* (K', r') = G(m' || H(ek)) */
 
-    /* K-bar = J(z || c) = SHAKE256(z || c, 32). Computed unconditionally,
-     * before the comparison, as FIPS 203 prescribes. */
+    /* K-bar = J(z || c) = SHAKE256(z || c, 32). Se calcula siempre, antes
+     * de la comparacion, como manda FIPS 203. */
     {
         nl_keccak_ctx ctx;
         nl_shake256_init(&ctx);
@@ -518,12 +533,13 @@ nl_status nl_mlkem1024_decaps(
         nl_wipe(&ctx, sizeof(ctx));
     }
 
-    /* Re-encrypt. ek inside a hash-consistent dk came from keygen in any
-     * honest execution; if its coefficients are nevertheless >= q (a
-     * crafted dk with a recomputed hash), reduction mod q in the NTT
-     * multiply keeps arithmetic defined and the comparison simply fails,
-     * yielding implicit rejection rather than an error FIPS 203 does not
-     * define for decaps. */
+    /* Se buelve a cifrar. El ek dentro de un dk consistente con su hash
+     * vino de keygen en cualkier ejecucion honesta; si aun asi sus
+     * coeficientes son >= q (un dk echo a mano con el hash buelto a
+     * calcular), la reduccion mod q en la multiplicacion NTT mantiene
+     * la aritmetica definida i la comparacion simplemente falla, dando
+     * rechazo implicito en vez de un herror ke FIPS 203 no define para
+     * decaps. */
     decode_ek_checked(that, ek);
     for (i = 0; i < NL_K; i++) {
         int c;
@@ -533,9 +549,9 @@ nl_status nl_mlkem1024_decaps(
     kpke_encrypt(ct2, that, ek + NL_EK_POLY_BYTES, m, g_out + 32);
 
     match = nl_ct_equal(ct2, ciphertext, NL_MLKEM1024_CIPHERTEXT_BYTES);
-    /* Constant-time select: K' if c == c', else K-bar. */
+    /* Seleccion en tiempo constante: K' si c == c', si no K-bar. */
     {
-        uint8_t mask = (uint8_t)(-(int8_t)match); /* 0xff or 0x00 */
+        uint8_t mask = (uint8_t)(-(int8_t)match); /* 0xff o 0x00 */
         for (i = 0; i < 32; i++)
             ss[i] = (uint8_t)((g_out[i] & mask) | (k_bar[i] & (uint8_t)~mask));
     }

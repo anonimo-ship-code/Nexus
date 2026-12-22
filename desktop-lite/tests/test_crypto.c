@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: CC0-1.0
- * Tests for the Nexus Desktop Lite crypto core, written for this project.
- * Vectors: FIPS 180-4 SHA-512 examples, RFC 4231 HMAC, RFC 5869 HKDF
- * algorithm with SHA-512 (inputs of RFC 5869 test case 1; expected bytes
- * cross-checked with an independent Python hashlib/hmac implementation),
- * RFC 7748 X25519, RFC 8032 Ed25519. ML-KEM-1024 against NIST ACVP FIPS203 vectors; Kalyna-512/KGCM
- * against Bouncy Castle DSTU7624Test vectors (see golden-vectors.md). */
+ * Tests para el nucleo de cripto de Nexus Desktop Lite, echos para este
+ * proyecto. Vectores: ejemplos SHA-512 de FIPS 180-4, HMAC de RFC 4231,
+ * algoritmo HKDF de RFC 5869 con SHA-512 (entradas del caso de test 1
+ * de RFC 5869; bytes esperados comprovados de forma cruzada con una
+ * implementacion independiente Python hashlib/hmac), X25519 de
+ * RFC 7748, Ed25519 de RFC 8032. ML-KEM-1024 contra vectores NIST ACVP
+ * FIPS203; Kalyna-512/KGCM contra vectores DSTU7624Test de Bouncy
+ * Castle (ver golden-vectors.md). */
 #include "nexus_lite/crypto.h"
 
 #include <stdio.h>
@@ -78,7 +80,7 @@ static void test_sha512(void) {
                      "6fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445"),
           "sha512 56-byte vector");
 
-    /* Streaming in odd chunks must match one-shot across block edges. */
+    /* Ir metiendolo en trozos raros tiene ke dar lo mismo ke de una vez, tambien cruzando bordes de bloque. */
     for (i = 0; i < sizeof(big); i++) big[i] = (uint8_t)(i * 31u + 7u);
     CHECK(nl_sha512(one_shot, big, sizeof(big)) == NL_OK, "sha512 big status");
     nl_sha512_init(&ctx);
@@ -121,7 +123,7 @@ static void test_hmac_hkdf(void) {
                      "8da362cb8d9f925d7cb"),
           "hkdf-sha512 vector (RFC5869 case 1 inputs)");
 
-    /* Empty salt and info: salt becomes 64 zero bytes (Hkdf.kt behaviour). */
+    /* Salt e info vacios: el salt se convierte en 64 bytes a cero (comportamiento de Hkdf.kt). */
     CHECK(nl_hkdf_sha512(okm, 64, ikm, sizeof(ikm), NULL, 0, NULL, 0) == NL_OK,
           "hkdf empty salt/info status");
     CHECK(equals_hex(okm,
@@ -142,7 +144,7 @@ static void test_x25519(void) {
     uint8_t scalar[32], u[32], out[32], out2[32];
     uint8_t alice_priv[32], alice_pub[32], bob_pub[32];
 
-    /* RFC 7748 section 5.2, first vector. */
+    /* RFC 7748 section 5.2, primer vector. */
     unhex(scalar, "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
     unhex(u, "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
     CHECK(nl_x25519(out, scalar, u) == NL_OK, "x25519 rfc7748 5.2 status");
@@ -150,8 +152,8 @@ static void test_x25519(void) {
                      "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"),
           "x25519 rfc7748 5.2 vector");
 
-    /* RFC 7748 section 6.1: Alice's keypair and the shared secret with
-     * Bob's public key. */
+    /* RFC 7748 section 6.1: el par de claves de Alice i el secreto
+     * compartido con la clave publica de Bob. */
     unhex(alice_priv,
           "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     CHECK(nl_x25519_base(alice_pub, alice_priv) == NL_OK, "x25519 base status");
@@ -165,7 +167,7 @@ static void test_x25519(void) {
                      "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"),
           "x25519 shared secret");
 
-    /* Small-order u-coordinates must be rejected with a zeroed output. */
+    /* Las coordenadas u small-order tienen ke rechazarse con la salida a cero. */
     memset(u, 0, 32);
     memset(out, 0xaa, 32);
     CHECK(nl_x25519(out, alice_priv, u) == NL_ERR_SMALL_ORDER,
@@ -178,7 +180,7 @@ static void test_x25519(void) {
           "x25519 u=1 rejected");
     CHECK(all_zero(out, 32), "x25519 u=1 output zeroed");
 
-    /* Non-canonical u = p + 9 reduces to 9, i.e. the base point. */
+    /* Una u no canonica = p + 9 se reduce a 9, osea el punto base. */
     unhex(u, "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
     CHECK(nl_x25519(out, alice_priv, u) == NL_OK, "x25519 u=p+9 status");
     CHECK(nl_x25519_base(out2, alice_priv) == NL_OK, "x25519 base again status");
@@ -249,25 +251,25 @@ static void test_ed25519(void) {
     CHECK(nl_ed25519_verify(pk, (const uint8_t *)"nexus", 5, bad) == NL_ERR_AUTH,
           "ed25519 tampered S rejected");
 
-    /* S = L exactly must be rejected (non-canonical scalar). */
+    /* S = L esacto tiene ke rechazarse (escalar no canonico). */
     memcpy(bad, sig, 64);
     unhex(bad + 32,
           "edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
     CHECK(nl_ed25519_verify(pk, (const uint8_t *)"nexus", 5, bad) == NL_ERR_AUTH,
           "ed25519 S=L rejected");
 
-    /* Small-order public key: the identity encoding. */
+    /* Clave publica small-order: la codificacion de la identidad. */
     memset(bad, 0, 32);
     bad[0] = 1;
     CHECK(nl_ed25519_verify(bad, (const uint8_t *)"nexus", 5, sig) == NL_ERR_AUTH,
           "ed25519 identity public key rejected");
 
-    /* Non-canonical y = p encoding. */
+    /* Codificacion no canonica y = p. */
     unhex(bad, "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
     CHECK(nl_ed25519_verify(bad, (const uint8_t *)"nexus", 5, sig) == NL_ERR_AUTH,
           "ed25519 y=p public key rejected");
 
-    /* x = 0 with the sign bit set: y = 1, sign = 1. */
+    /* x = 0 con el bit de signo puesto: y = 1, sign = 1. */
     memset(bad, 0, 32);
     bad[0] = 1;
     bad[31] = 0x80;
@@ -280,13 +282,14 @@ static void test_ed25519(void) {
           "ed25519 NULL public key rejected");
 }
 
-/* ML-KEM-1024: NIST ACVP keyGen tcId 51 (d, z -> ek/dk, checked by
- * SHA-512 of the full encodings), then encaps/decaps with the m of ACVP
- * encaps tcId 51 (ct hash and ss are the exact values for this ek+m;
- * ACVP keyGen/encaps groups use independent keys, so no single ACVP
- * vector spans d/z/m). Full ACVP validation: 25 keyGen + 25 encaps +
- * 10 decaps + 20 key-check vectors. Replaces test_mlkem1024(); rename
- * the call in main() to test_mlkem1024(). */
+/* ML-KEM-1024: NIST ACVP keyGen tcId 51 (d, z -> ek/dk, comprovado con
+ * el SHA-512 de las codificaciones enteras), i luego encaps/decaps con
+ * la m de ACVP encaps tcId 51 (el hash de ct i ss son los valores
+ * esactos para este ek+m; los grupos ACVP de keyGen/encaps usan claves
+ * independientes, asi ke ningun vector ACVP solo cubre d/z/m).
+ * Validacion ACVP completa: 25 keyGen + 25 encaps + 10 decaps + 20
+ * vectores de comprovacion de clave. Sustituye a test_mlkem1024();
+ * renombra la llamada en main() a test_mlkem1024(). */
 static void test_mlkem1024(void) {
     static uint8_t pk[NL_MLKEM1024_PUBLIC_BYTES];
     static uint8_t sk[NL_MLKEM1024_PRIVATE_BYTES];
@@ -314,7 +317,7 @@ static void test_mlkem1024(void) {
                          "8e7bc437ec4c604db580b997cd6460b7eafa432fa075519d5cd213249b474e2"),
           "mlkem1024 dk SHA-512 (ACVP tc51)");
 
-    /* m from ACVP ML-KEM-encapDecap-FIPS203 encaps tcId 51. */
+    /* m de ACVP ML-KEM-encapDecap-FIPS203 encaps tcId 51. */
     unhex(m, "0772afc48a26f9f9509eb2a0116e272c9c1d32225e10666c259d0fe3e3b189d4");
     CHECK(nl_mlkem1024_encaps_with_coins(ct, ss, pk, m) == NL_OK,
           "mlkem1024 encaps status");
@@ -330,19 +333,19 @@ static void test_mlkem1024(void) {
               memcmp(ss, ss2, sizeof(ss)) == 0,
           "mlkem1024 decaps round-trip");
 
-    /* Tampered ciphertext: implicit rejection, deterministic, != ss. */
+    /* Ciphertext manipulado: rechazo implicito, determinista, != ss. */
     ct[100] ^= 1;
     CHECK(nl_mlkem1024_decaps(ss2, sk, ct) == NL_OK &&
               memcmp(ss, ss2, sizeof(ss)) != 0,
           "mlkem1024 tampered ct implicit rejection");
     ct[100] ^= 1;
 
-    /* Encapsulation-key check: first coefficient set to q = 3329. */
+    /* Comprovacion de clave de encapsulacion: primer coeficiente puesto a q = 3329. */
     {
         static uint8_t bad_pk[NL_MLKEM1024_PUBLIC_BYTES];
         memcpy(bad_pk, pk, sizeof(bad_pk));
         bad_pk[0] = 0x01;
-        bad_pk[1] = (uint8_t)((bad_pk[1] & 0xf0) | 0x0d); /* coeff 0 = 3329 */
+        bad_pk[1] = (uint8_t)((bad_pk[1] & 0xf0) | 0x0d); /* coeficiente 0 = 3329 */
         memset(ct, 0xaa, sizeof(ct));
         memset(ss2, 0xaa, sizeof(ss2));
         CHECK(nl_mlkem1024_encaps_with_coins(ct, ss2, bad_pk, m) ==
@@ -352,11 +355,11 @@ static void test_mlkem1024(void) {
               "mlkem1024 ek-check outputs zeroed");
     }
 
-    /* Decapsulation-key check: stored H(ek) field corrupted. */
+    /* Comprovacion de clave de desencapsulacion: campo H(ek) guardado corrompido. */
     {
         static uint8_t bad_sk[NL_MLKEM1024_PRIVATE_BYTES];
         memcpy(bad_sk, sk, sizeof(bad_sk));
-        bad_sk[1536 + NL_MLKEM1024_PUBLIC_BYTES] ^= 1; /* H(ek) in dk */
+        bad_sk[1536 + NL_MLKEM1024_PUBLIC_BYTES] ^= 1; /* H(ek) en dk */
         memset(ss2, 0xaa, sizeof(ss2));
         CHECK(nl_mlkem1024_decaps(ss2, bad_sk, ct) == NL_ERR_INVALID,
               "mlkem1024 dk H(ek) mismatch rejected");
@@ -371,12 +374,13 @@ static void test_mlkem1024(void) {
           "mlkem1024 NULL ss rejected");
 }
 
-/* Kalyna-512/KGCM: framed vector generated with an independent Python
- * reimplementation of DSTU 7624 + KGCM, itself validated byte-exactly
- * against Bouncy Castle's published vectors (DSTU7624Test block test 4
- * and KGCM test 6, bcgit/bc-java main). key = 00..3f, nonce = 40..7f,
- * aad = 80..bf (64 bytes), plaintext = the 35-byte string below;
- * ciphertext||tag is 64 + 64 = 128 bytes. */
+/* Kalyna-512/KGCM: vector enmarcado generado con una reimplementacion
+ * Python independiente de DSTU 7624 + KGCM, validada ella misma byte a
+ * byte esacto contra los vectores publicados de Bouncy Castle
+ * (DSTU7624Test block test 4 i KGCM test 6, bcgit/bc-java main).
+ * key = 00..3f, nonce = 40..7f, aad = 80..bf (64 bytes), plaintext =
+ * la cadena de 35 bytes de abajo; ciphertext||tag es 64 + 64 = 128
+ * bytes. */
 static void test_kalyna(void) {
     uint8_t key[NL_KALYNA_KEY_BYTES];
     uint8_t nonce[NL_KALYNA_NONCE_BYTES];
@@ -425,7 +429,7 @@ static void test_kalyna(void) {
               memcmp(dec, plaintext, dec_len) == 0,
           "kalyna decrypt vector");
 
-    /* Tampered tag: NL_ERR_AUTH and zeroed output. */
+    /* Tag manipulado: NL_ERR_AUTH i salida a cero. */
     expected[sizeof(expected) - 1] ^= 1;
     memset(dec, 0xaa, sizeof(dec));
     dec_len = 999;
@@ -436,7 +440,7 @@ static void test_kalyna(void) {
     CHECK(dec_len == 0 && all_zero(dec, 60), "kalyna tampered tag zeroed");
     expected[sizeof(expected) - 1] ^= 1;
 
-    /* Tampered AAD: NL_ERR_AUTH and zeroed output. */
+    /* AAD manipulado: NL_ERR_AUTH i salida a cero. */
     aad[0] ^= 1;
     memset(dec, 0xaa, sizeof(dec));
     CHECK(nl_kalyna512_kgcm_decrypt(dec, sizeof(dec), &dec_len, key, nonce,
@@ -446,7 +450,7 @@ static void test_kalyna(void) {
     CHECK(dec_len == 0 && all_zero(dec, 60), "kalyna tampered AAD zeroed");
     aad[0] ^= 1;
 
-    /* Contract violations. */
+    /* Violaciones del contrato. */
     CHECK(nl_kalyna512_kgcm_encrypt(out, sizeof(out), &out_len, key, nonce,
                                     aad, 63, (const uint8_t *)plaintext,
                                     sizeof(plaintext) - 1) == NL_ERR_INVALID,

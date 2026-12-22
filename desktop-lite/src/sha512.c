@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: CC0-1.0
- * SHA-512 written from FIPS 180-4 for Nexus Desktop Lite; no third-party
- * code. The IV is the fractional parts of the square roots of the first
- * 8 primes and K the fractional parts of the cube roots of the first 80
- * primes, scaled by 2^64, exactly as FIPS 180-4 defines them (values
- * re-derived with exact integer arithmetic, not copied from a table). */
+ * SHA-512 echo desde FIPS 180-4 para Nexus Desktop Lite; nada de
+ * codigo de terceros. El IV son las partes fraccionarias de las raices
+ * cuadradas de los 8 primeros primos i K las partes fraccionarias de
+ * las raices cubicas de los 80 primeros primos, escaladas por 2^64,
+ * esactamente como las define FIPS 180-4 (valores bueltos a sacar con
+ * aritmetica entera esacta, no copiados de una tabla). */
 #include "nexus_lite/crypto.h"
 
 #include <string.h>
@@ -94,8 +95,9 @@ void nl_sha512_update(nl_sha512_ctx *ctx, const uint8_t *data, size_t len) {
 }
 
 void nl_sha512_final(nl_sha512_ctx *ctx, uint8_t out[NL_SHA512_BYTES]) {
-    /* 128-bit big-endian bit length; messages here are far below 2^64 bits,
-     * but the high word is still emitted correctly for total_bytes < 2^61. */
+    /* Longitud en bits big-endian de 128 bits; los mensajes aki estan muy
+     * por debajo de 2^64 bits, pero la palabra alta se sigue emitiendo
+     * bien para total_bytes < 2^61. */
     uint64_t bit_len_lo = ctx->total_bytes << 3;
     uint64_t bit_len_hi = ctx->total_bytes >> 61;
     size_t i = ctx->block_len;

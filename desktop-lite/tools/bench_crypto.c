@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: CC0-1.0 */
-/* Benchmark + resource ceilings: prints ms/op; CI checks sizes/RSS. */
+/* Benchmark + techos de recursos: imprime ms/op; CI comprueva tamaños/RSS. */
 #include "nexus_lite/crypto.h"
 #include <stdio.h>
 #include <string.h>

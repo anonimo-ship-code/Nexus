@@ -345,9 +345,15 @@ class GuardianCopias(
     private val transporte: TransporteCopias,
     private val reloj: () -> Long = System::currentTimeMillis,
     private val powBits: Int = EntradasTabla.POW_BITS,
-    @Volatile var aceptando: Boolean = false
+    @Volatile var aceptando: Boolean = false,
+    atendedorPeticiones: AtendedorPeticiones? = null
 ) {
     val numeroUsuario: ByteArray = DistributedBackup.userNumber(identidad.signingPublicKey)
+
+    // Fase 7D: los sobres k no son ofertas son peticiones invisibles de
+    // restauracion, i las atiende este con el mismo almacen i la misma tabla.
+    private val atendedor: AtendedorPeticiones =
+        atendedorPeticiones ?: AtendedorPeticiones(almacen, tabla, reloj)
 
     /**
      * Procesa un sobre suelto i devuelve la respuesta cifrada para la clave
@@ -356,7 +362,8 @@ class GuardianCopias(
      */
     fun procesarSobre(sobre: ByteArray): ByteArray? {
         val plano = SobresCopias.abrir(claveCopias, sobre) ?: return null
-        val oferta = OfertasCopias.parse(plano) ?: return null
+        val oferta = OfertasCopias.parse(plano)
+            ?: return atendedor.procesarPlano(plano)?.sobre
         val respuesta = decidir(oferta)
         return SobresCopias.sellar(oferta.claveRespuesta, respuesta)
     }
@@ -450,6 +457,16 @@ class GuardianCopias(
                             respuesta, BuzonCopias.TTL_SOBRE_SEGUNDOS
                         )
                         procesados++
+                    } else if (plano != null) {
+                        // No es oferta: puede ser peticion invisible de la 7D.
+                        val entrega = atendedor.procesarPlano(plano)
+                        if (entrega != null) {
+                            transporte.depositar(
+                                entrega.rele, entrega.etiqueta,
+                                entrega.sobre, BuzonCopias.TTL_SOBRE_SEGUNDOS
+                            )
+                            procesados++
+                        }
                     }
                     seqs += seq
                 }

@@ -26,10 +26,10 @@ import org.nexus.desktop.DesktopEngine
 import org.nexus.p2p.messaging.MessengerListener
 
 /**
- * Nexus desktop GUI (phase D1): unlock, contacts, conversation, send, my
- * card. It shares [DesktopEngine] with the CLI, so both open the same vault
- * (not at the same time: the vault file has no inter-process lock yet).
- * Groups, backup/restore, QR image and settings screens are later phases.
+ * Nexus desktop GUI (fase D1): desblokeo, contactos, conversacion, enviar, mi
+ * tarjeta. Conparte [DesktopEngine] con la CLI, asi k los dos abren el mismo vault
+ * (no a la vez: el archivo del vault todabia no tiene inter-process lock).
+ * Grupos, backup/restore, imagen QR y pantallas de ajustes son fases de despues.
  */
 fun main() = application {
     Window(onCloseRequest = ::exitApplication, title = "Nexus") {
@@ -91,7 +91,7 @@ private fun UnlockScreen(onOpened: (DesktopEngine) -> Unit) {
 @Composable
 private fun ChatScreen(engine: DesktopEngine, refresh: Int) {
     val m = engine.messenger
-    @Suppress("UNUSED_EXPRESSION") refresh // recompose trigger from listener
+    @Suppress("UNUSED_EXPRESSION") refresh // trigger de recompose desde el listener
     var selectedId by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var cardText by remember { mutableStateOf<String?>(null) }

@@ -3,6 +3,11 @@ package org.nexus.p2p
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import java.io.File
@@ -16,6 +21,8 @@ import org.nexus.p2p.mesh.MeshNode
 import org.nexus.p2p.messaging.ChatMessage
 import org.nexus.p2p.messaging.Messenger
 import org.nexus.p2p.messaging.MessengerListener
+import org.nexus.p2p.recovery.EntornoCopias
+import org.nexus.p2p.recovery.NodoCopias
 import org.nexus.p2p.relay.RelayServer
 import org.nexus.p2p.security.BouncyCastleCryptoEngine
 import org.nexus.p2p.security.CrashSummary
@@ -56,7 +63,9 @@ class NexusApplication : Application() {
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("publish_local", value).apply() }
 
     /** Nodo mesh store-and-forward compartido por el transporte Bluetooth i el messenger. */
-    val mesh: MeshNode by lazy { MeshNode({ messenger.interestTags() }, { messenger.handleFrame(it).consumed }) }
+    val mesh: MeshNode by lazy {
+        MeshNode({ messenger.interestTags() }, { messenger.handleMeshBlob(it) })
+    }
 
     private var bluetooth: BluetoothMeshTransport? = null
     val bluetoothRunning: Boolean get() = bluetooth?.isRunning == true
@@ -68,6 +77,15 @@ class NexusApplication : Application() {
         mesh.relaying = mode == MeshMode.RELAY
         if (mode != MeshMode.RELAY) mesh.clearRelayed()
         messenger.meshPublisher = if (mode == MeshMode.OFF) null else mesh::publish
+        // Fase 7F: en ENDPOINT la malla mueve tabla i sobres propios; en
+        // RELAY tambien lleva sobres de copias de otros, con sus topes.
+        mesh.backupExchange = if (mode == MeshMode.OFF) null else { payload ->
+            messenger.intercambioMeshCopias(
+                payload,
+                if (mode == MeshMode.RELAY) NodoCopias.MODO_MESH_RELAY
+                else NodoCopias.MODO_MESH_ENDPOINT
+            )
+        }
         if (mode != MeshMode.OFF && BluetoothMeshTransport.supported(this)) {
             val transport = bluetooth ?: BluetoothMeshTransport(this, mesh).also { bluetooth = it }
             transport.start()
@@ -132,8 +150,42 @@ class NexusApplication : Application() {
     /** Abre el vault cifrado en el primer uso. Lanza excepcion si el vault no se puede descifrar. */
     val messenger: Messenger by lazy {
         val key = AndroidKeystoreMasterKey(this).load()
-        Messenger(Vault(File(filesDir, "nexus.vault"), key), { if (publishLocalAddresses) localHosts() else emptyList() })
-            .also { it.listener = fanOut }
+        Messenger(
+            Vault(File(filesDir, "nexus.vault"), key),
+            { if (publishLocalAddresses) localHosts() else emptyList() },
+            // Fase 7F: estado de copias en su propio Vault cifrado, con la
+            // misma clave maestra. La foto de una copia no lo incluye.
+            vaultCopias = Vault(File(filesDir, "nexus-backup.vault"), key),
+            entornoCopias = { entornoCopias() }
+        ).also { it.listener = fanOut }
+    }
+
+    /**
+     * Wi-Fi i cargando para las transferencias de copias. APIs de Android 6
+     * (minSdk 23): activeNetwork i getNetworkCapabilities son de API 23, i
+     * el estado de bateria sale del intent pegajoso, sin permisos nuevos.
+     * ACCESS_NETWORK_STATE ya estaba en el manifiesto.
+     */
+    private fun entornoCopias(): EntornoCopias {
+        val wifi = try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val red = cm.activeNetwork
+            val capacidades = if (red == null) null else cm.getNetworkCapabilities(red)
+            capacidades?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } catch (_: Exception) {
+            false
+        }
+        val cargando = try {
+            val bateria = registerReceiver(
+                null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            )
+            val estado = bateria?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            estado == BatteryManager.BATTERY_STATUS_CHARGING ||
+                estado == BatteryManager.BATTERY_STATUS_FULL
+        } catch (_: Exception) {
+            false
+        }
+        return EntornoCopias(wifi = wifi, cargando = cargando)
     }
 
     private var relay: RelayServer? = null

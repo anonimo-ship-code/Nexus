@@ -1,8 +1,8 @@
 package org.nexus.p2p.messaging
 
 /**
- * Base45 (RFC 9285). Its alphabet is exactly the QR "alphanumeric" mode, which holds ~45% more data
- * than byte mode, so a full contact card (ML-KEM-1024 key included) still fits in one QR code.
+ * Base45 (RFC 9285). Su alfabeto es justo el modo "alphanumeric" del QR, que mete como un ~45% mas de datos
+ * que el modo byte, asi que una tarjeta de contacto entera (con la clave ML-KEM-1024 y todo) cabe en un solo QR.
  */
 object Base45 {
     private const val ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"

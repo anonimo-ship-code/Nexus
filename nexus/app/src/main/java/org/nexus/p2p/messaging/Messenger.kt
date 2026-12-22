@@ -20,31 +20,31 @@ import org.nexus.p2p.transport.TcpAck
 import org.nexus.p2p.transport.TcpClient
 import org.nexus.p2p.transport.TcpListener
 
-/** Callbacks run on background threads; UI code must post to its own thread. */
+/** Los callbacks corren en hilos de fondo; el codigo de la UI tiene que pasar al suyo. */
 interface MessengerListener {
     fun onMessage(conversationId: String, message: ChatMessage) {}
     fun onMessageUpdated(conversationId: String, message: ChatMessage) {}
     fun onContactsChanged() {}
     fun onGroupsChanged() {}
     fun onUnknownSender(fingerprint: String) {}
-    /** A known contact's signed card changed alias/routes/prekeys; verified was suspended. */
+    /** La tarjeta firmada de un contacto conocido a cambiado alias/rutas/prekeys; la verificacion quedo suspendida. */
     fun onContactCardChanged(contactId: String, alias: String) {}
-    /** A group admin tried to substitute a member identity; the update was blocked. */
+    /** Un admin de grupo a intentado sustituir la identidad de un miembro; la actualizacion se bloqueo. */
     fun onGroupIdentityAlert(groupName: String, alias: String) {}
 }
 
 class Settings(
     var alias: String = "NEXUS",
     var listenPort: Int = 7777,
-    /** "host:port" relay nodes we poll and publish in our card. */
+    /** Nodos relay "host:port" a los que preguntamos y que publicamos en nuestra tarjeta. */
     var relays: List<String> = emptyList(),
-    /** "host:port" public addresses (port-forwarded) published in our card. */
+    /** Direcciones publicas "host:port" (con puerto abierto) publicadas en nuestra tarjeta. */
     var extraAddresses: List<String> = emptyList()
 )
 
 /**
- * Complete 1:1 and group messaging engine: identity, contacts, hybrid sessions, offline queue,
- * direct TCP delivery with relay fallback, delivery/read receipts, groups by epochs and backups.
+ * Motor completo de mensajeria 1:1 y de grupos: identidad, contactos, sesiones hibridas, cola offline,
+ * entrega directa por TCP con relay de reserva, recibos de entrega/lectura, grupos por epochs y copias.
  */
 class Messenger(
     private val vault: Vault,
@@ -54,20 +54,20 @@ class Messenger(
 ) {
     var listener: MessengerListener? = null
 
-    /** Hands a frame to the Bluetooth mesh: (tag, ttlSeconds, frame) -> accepted. Null while the mesh is off. */
+    /** Pasa un frame a la mesh Bluetooth: (tag, ttlSeconds, frame) -> aceptado. Null mientras la mesh esta apagada. */
     @Volatile var meshPublisher: ((ByteArray, Int, ByteArray) -> Boolean)? = null
 
     private class SessionEntry(val contactId: String, val session: Session, var init: ByteArray?)
     private class OutboxItem(
         val contactId: String, val frame: ByteArray, val expiresAt: Long, val sessionHex: String,
         val isInit: Boolean, val conversationId: String, val chatMessageId: String,
-        /** 1:1 texts stay queued until the E2E receipt; control frames do not. */
+        /** Los textos 1:1 se quedan en cola asta el recibo E2E; los frames de control no. */
         val awaitReceipt: Boolean = false
     ) {
         @Volatile var meshedAt = 0L
         @Volatile var attempts = 0
         @Volatile var nextTry = 0L
-        /** 0 = queued, 1 = accepted by direct TCP, 2 = stored in relay/mesh. Never "delivered". */
+        /** 0 = en cola, 1 = aceptado por TCP directo, 2 = guardado en relay/mesh. Nunca "entregado". */
         @Volatile var transportState = 0
     }
     private class PrekeySet(val createdAt: Long, val prekeys: LocalPrekeys, var deleteAfter: Long = 0)
@@ -84,7 +84,7 @@ class Messenger(
     private val groupMap = LinkedHashMap<String, GroupRecord>()
     private val outbox = ArrayList<OutboxItem>()
     private val notifiedUnknown = HashSet<String>()
-    /** contactId -> [windowStart, count] for new-session rate limiting. */
+    /** contactId -> [windowStart, count] para limitar el ritmo de sesiones nuevas. */
     private val initAttempts = HashMap<String, LongArray>()
     private val initGlobal = longArrayOf(0L, 0L)
     private var tcp: TcpListener? = null
@@ -97,7 +97,7 @@ class Messenger(
 
     init { loadAll() }
 
-    // ---------------------------------------------------------------- state
+    // ---------------------------------------------------------------- estado
 
     private fun loadAll() = synchronized(lock) {
         prekeys.clear(); contactMap.clear(); sessions.clear(); conversations.clear(); groupMap.clear(); outbox.clear()
@@ -121,8 +121,8 @@ class Messenger(
                     Wire.toLong(f[0]), LocalPrekeys.fromBytes(f[1]),
                     if (f.size > 2) Wire.toLong(f[2]) else 0L
                 )
-                // Legacy, expired or grace-expired private prekeys are
-                // deleted on load, never resurrected.
+                // Las prekeys privadas viejas, caducadas o pasadas de gracia se
+                // borran al cargar, nunca resucitan.
                 val bundle = set.prekeys.bundle
                 if (bundle.isLegacy || bundle.expiresAtMillis <= clock() ||
                     (set.deleteAfter in 1..clock())
@@ -136,7 +136,7 @@ class Messenger(
             val f = Wire.split(vault.get(name)!!)
             val session = Session.restore(f[1], policy, clock)
             if (clock() - session.createdAtMillis > Session.MAX_SESSION_AGE_MILLIS) {
-                session.close(); vault.delete(name) // dead sessions do not resurrect
+                session.close(); vault.delete(name) // las sesiones muertas no resucitan
             } else {
                 sessions[Wire.hex(session.sessionId)] =
                     SessionEntry(Wire.string(f[0]), session, f[2].takeIf { it.isNotEmpty() })
@@ -170,7 +170,7 @@ class Messenger(
         }
     }
 
-    /** Re-reads everything from the vault (after restoring a backup). */
+    /** Vuelve a leer todo del vault (despues de restaurar una copia). */
     fun reload() { loadAll(); listener?.onContactsChanged(); listener?.onGroupsChanged() }
 
     private fun saveSettings() = vault.put(
@@ -196,7 +196,7 @@ class Messenger(
         )
     }))
 
-    // ------------------------------------------------------------- settings
+    // ------------------------------------------------------------- ajustes
 
     fun settings(): Settings = synchronized(lock) { Settings(settings.alias, settings.listenPort, settings.relays, settings.extraAddresses) }
 
@@ -209,9 +209,9 @@ class Messenger(
     private fun relayAddresses(): List<Address> =
         settings.relays.mapNotNull { Address.parse("relay:$it") }
 
-    // ------------------------------------------------------------- identity
+    // ------------------------------------------------------------- identidad
 
-    /** Creates new prekeys with the next monotonic generation. */
+    /** Crea prekeys nuevas con la siguiente generacion monotonica. */
     fun rotatePrekeys() = synchronized(lock) { rotatePrekeysLocked() }
 
     private fun rotatePrekeysLocked() {
@@ -226,7 +226,7 @@ class Messenger(
         savePrekeys()
     }
 
-    /** Deletes expired or grace-expired private prekeys (forward secrecy). */
+    /** Borra las prekeys privadas caducadas o pasadas de gracia (forward secrecy). */
     private fun prunePrekeysLocked() {
         val now = clock()
         val dead = prekeys.filter {
@@ -239,9 +239,9 @@ class Messenger(
     }
 
     /**
-     * A session was accepted against this bundle: schedule its private half
-     * for deletion after the in-flight grace window and, if it was the
-     * current bundle, rotate so future cards carry a fresh one.
+     * Una sesion se a aceptado contra este bundle: se programa el borrado de su mitad privada
+     * para cuando pase la ventana de gracia de lo que esta en vuelo y, si era el
+     * bundle actual, se rota para que las tarjetas futuras lleven uno nuevo.
      */
     private fun markPrekeyUsedLocked(bundleId: ByteArray) {
         val set = prekeys.firstOrNull { it.prekeys.bundle.bundleId.contentEquals(bundleId) } ?: return
@@ -264,9 +264,9 @@ class Messenger(
     }
 
     /**
-     * My signed v2 card. The generation is persistent and only moves when the
-     * card content (alias, prekeys, addresses) changes or the card expires,
-     * so re-sharing the same card never looks like a rollback to contacts.
+     * Mi tarjeta v2 firmada. La generacion es persistente y solo se mueve cuando cambia el
+     * contenido de la tarjeta (alias, prekeys, direcciones) o la tarjeta caduca,
+     * asi volver a compartir la misma tarjeta nunca parece un rollback a los contactos.
      */
     fun myCard(): ContactCard = synchronized(lock) {
         prunePrekeysLocked()
@@ -304,7 +304,7 @@ class Messenger(
         ContactCard.issue(settings.alias, bundle, addresses, issuedAt, expiresAt, generation, identity::sign)
     }
 
-    // ------------------------------------------------------------- contacts
+    // ------------------------------------------------------------- contactos
 
     fun contacts(): List<Contact> = synchronized(lock) { contactMap.values.toList() }
     fun contact(id: String): Contact? = synchronized(lock) { contactMap[id] }
@@ -314,11 +314,11 @@ class Messenger(
     }
 
     /**
-     * Imports a contact card (QR or pasted text).
-     * With [allowPrivateAddresses] false, a card pointing at loopback/private
-     * addresses is refused with a "PRIVATE_ADDRESSES:..." error so the UI can
-     * ask the user first: a card must never make the phone probe the LAN or
-     * itself without explicit confirmation.
+     * Importa una tarjeta de contacto (QR o texto pegado).
+     * Con [allowPrivateAddresses] a false, una tarjeta que apunta a direcciones
+     * loopback/privadas se rechaza con un error "PRIVATE_ADDRESSES:..." para que la UI pueda
+     * preguntar primero al usuario: una tarjeta nunca deve hacer que el movil sondee la LAN o
+     * a si mismo sin confirmacion esplicita.
      */
     fun addContact(cardText: String, allowPrivateAddresses: Boolean = true): Contact = synchronized(lock) {
         val card = ContactCard.fromAnyText(cardText)
@@ -335,8 +335,8 @@ class Messenger(
     private fun upsertContact(card: ContactCard, viaGroup: Boolean): Contact {
         val existing = contactMap[card.contactId]
         if (!viaGroup) {
-            // Direct import is strict; group-carried cards only ever create
-            // absent contacts (see handleGroupUpdate/broadcast), never replace.
+            // La importacion directa es estricta; las tarjetas que vienen por un grupo solo crean
+            // contactos que no existen (mirar handleGroupUpdate/broadcast), nunca sustituyen.
             val highest = maxOf(existing?.card?.generation ?: 0L, highestGenerationSeen(card.contactId))
             require(!(card.isLegacy && highest > 0)) { "Legacy card cannot replace a signed v2 card." }
             require(card.generation >= highest) { "Card generation is older than the one already known." }
@@ -357,8 +357,8 @@ class Messenger(
             existing.card = card; existing.alias = card.alias; existing
         } else Contact(card.contactId, card.alias, card, false, viaGroup)
         if (changed && contact.verified) {
-            // Same identity, new alias/routes/prekeys: do not keep the check
-            // mark until the user re-confirms the fingerprint.
+            // Misma identidad, alias/rutas/prekeys nuevos: no se deja la marca de
+            // verificado asta que el usuario vuelva a confirmar la huella.
             contact.verified = false
             listener?.onContactCardChanged(contact.id, contact.alias)
         }
@@ -367,7 +367,7 @@ class Messenger(
         if (card.generation > highestGenerationSeen(card.contactId)) {
             vault.put("cardGen/${card.contactId}", Wire.longBytes(card.generation))
         }
-        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 } // new addresses: retry now
+        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 } // direcciones nuevas: reintentar ya
         listener?.onContactsChanged()
         return contact
     }
@@ -385,15 +385,15 @@ class Messenger(
             conversations.remove(id)
             vault.delete("chat/$id")
         }
-        // cardGen/<id> is kept on purpose: re-adding an old card must not roll back.
+        // cardGen/<id> se guarda a proposito: volver a añadir una tarjeta vieja no deve hacer rollback.
         listener?.onContactsChanged()
     }
 
-    // --------------------------------------------------------- conversations
+    // --------------------------------------------------------- conversaciones
 
     fun conversation(id: String): List<ChatMessage> = synchronized(lock) { conversations[id]?.toList() ?: emptyList() }
 
-    /** True if the message was new and persisted; false if it was a duplicate. */
+    /** True si el mensaje era nuevo y se guardo; false si era un duplicado. */
     private fun addMessage(conv: String, msg: ChatMessage): Boolean {
         val list = conversations.getOrPut(conv) { ArrayList() }
         if (list.any { it.id == msg.id }) return false
@@ -425,7 +425,7 @@ class Messenger(
         listener?.onMessageUpdated(conv, msg)
     }
 
-    /** Queues a text for [contactId]; delivery happens in the background. */
+    /** Encola un texto para [contactId]; la entrega se hace en segundo plano. */
     fun send(contactId: String, text: String): ChatMessage = synchronized(lock) {
         require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
         requireOutboxRoom()
@@ -437,7 +437,7 @@ class Messenger(
         msg
     }
 
-    /** Sends read receipts for everything received from [conversationId] and marks it read locally. */
+    /** Manda recibos de lectura de todo lo recibido de [conversationId] y lo marca leido en local. */
     fun markRead(contactId: String) = synchronized(lock) {
         val unread = conversations[contactId]?.filter { !it.outgoing && it.status == MessageStatus.RECEIVED } ?: return@synchronized
         val contact = contactMap[contactId] ?: return@synchronized
@@ -448,11 +448,11 @@ class Messenger(
         if (unread.isNotEmpty()) { saveChat(contactId); poke() }
     }
 
-    // ---------------------------------------------------------------- groups
+    // ---------------------------------------------------------------- grupos
 
     fun groups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { !it.left && !it.pending }.map { it.state } }
 
-    /** Invitations (or re-entries) waiting for explicit acceptance. */
+    /** Invitaciones (o reentradas) esperando a que se acepten esplicitamente. */
     fun pendingGroups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { it.pending && !it.left }.map { it.state } }
 
     fun acceptGroup(groupHex: String) = synchronized(lock) {
@@ -528,7 +528,7 @@ class Messenger(
         saveGroup(g)
         broadcast(state)
         listener?.onGroupsChanged()
-        // Removed members are not told: they simply never receive anything from the new epoch on.
+        // A los miembros echados no se les avisa: simplemente ya no reciben nada desde la epoch nueva.
     }
 
     private fun signGroup(id: ByteArray, name: String, epoch: Long, members: List<ContactCard>): GroupState {
@@ -539,7 +539,7 @@ class Messenger(
     private fun broadcast(state: GroupState) {
         for (card in state.members) {
             if (card.contactId == myId) continue
-            // No auto-contacts: group members are reached via their card only.
+            // Nada de auto-contactos: a los miembros del grupo se llega solo por su tarjeta.
             val contact = contactMap[card.contactId] ?: Contact(card.contactId, card.alias, card, false, true)
             enqueue(contact, byteArrayOf(GROUP_UPDATE) + state.toBytes(), "", null)
         }
@@ -547,9 +547,9 @@ class Messenger(
     }
 
     /**
-     * Direct contact if present; otherwise an ephemeral, unpersisted contact
-     * from an accepted group's member card. Group membership never creates a
-     * trusted direct contact by itself.
+     * Contacto directo si existe; si no, un contacto efimero y sin guardar
+     * sacado de la tarjeta de un miembro de un grupo aceptado. Estar en un grupo nunca crea por si solo un
+     * contacto directo de confianza.
      */
     private fun contactFor(contactId: String): Contact? {
         contactMap[contactId]?.let { return it }
@@ -563,11 +563,11 @@ class Messenger(
     }
 
     /**
-     * [state] arrives with member cards parsed but NOT signature-checked.
-     * Authorisation first (sender is the admin, admin signature, epoch/admin
-     * continuity, group quota); only then are member cards verified, so a
-     * non-admin cannot make us verify up to 64 cards under the global lock.
-     * Returns false when the update is refused.
+     * [state] llega con las tarjetas de los miembros parseadas pero SIN comprobar las firmas.
+     * Primero la autorizacion (el que manda es el admin, firma del admin, continuidad de
+     * epoch/admin, cuota del grupo); solo despues se verifican las tarjetas, para que un
+     * no-admin no nos haga verificar asta 64 tarjetas con el lock global puesto.
+     * Devuelve false cuando la actualizacion se rechaza.
      */
     private fun handleGroupUpdate(senderId: String, state: GroupState): Boolean {
         if (ContactCard.idOf(state.adminKey) != senderId) return false
@@ -581,7 +581,7 @@ class Messenger(
             return false
         }
         val checked = GroupState(state.id, state.name, state.epoch, state.adminKey, verified, state.signature)
-        // Identity substitution: same alias as a known member/contact, new key.
+        // Sustitucion de identidad: mismo alias que un miembro/contacto conocido, clave nueva.
         val knownAliases = HashMap<String, String>()
         existing?.state?.members?.forEach { knownAliases[it.alias.lowercase()] = it.contactId }
         contactMap.values.forEach { knownAliases[it.alias.lowercase()] = it.id }
@@ -600,8 +600,8 @@ class Messenger(
             }
             return true
         }
-        // New group or re-entry after leaving/expulsion: pending until the
-        // user accepts. Updates to an already accepted group apply directly.
+        // Grupo nuevo o reentrada despues de salir/ser echado: queda pendiente asta que el
+        // usuario lo acepte. Las actualizaciones de un grupo ya aceptado se aplican directas.
         val needsConsent = existing == null || existing.left || existing.pending
         val record = existing ?: GroupRecord(checked, false).also { groupMap[checked.idHex] = it }
         record.state = checked
@@ -612,17 +612,17 @@ class Messenger(
         return true
     }
 
-    // --------------------------------------------------- sessions and outbox
+    // --------------------------------------------------- sesiones y outbox
 
     private fun activeSession(contactId: String): SessionEntry? =
         sessions.values.filter { it.contactId == contactId && !it.session.needsRekey() }.maxByOrNull { it.session.createdAtMillis }
 
-    /** Epoch of the active session with [contactId], for diagnostics/tests. */
+    /** Epoch de la sesion activa con [contactId], para diagnostico/tests. */
     fun sessionEpoch(contactId: String): Long? = synchronized(lock) {
         activeSession(contactId)?.session?.epoch
     }
 
-    /** Seals [payload] for [contact] and queues the resulting frame. Returns the wire message id (hex). */
+    /** Sella [payload] para [contact] y encola el frame que sale. Devuelve el id del mensaje en el cable (hex). */
     private fun enqueue(
         contact: Contact, payload: ByteArray, conversationId: String, chatMessageId: String?,
         entryOverride: SessionEntry? = null, sealWithPending: Boolean = false
@@ -634,9 +634,9 @@ class Messenger(
             val (initiation, session) = HybridHandshake.initiate(identity, contact.card.bundle, policy, clock)
             SessionEntry(contact.id, session, initiation.toBytes()).also { sessions[Wire.hex(session.sessionId)] = it }
         }
-// Epoch ratchet trigger: offer fresh ephemeral keys before sealing
-        // user payloads when due. The offer itself is sealed on the current
-        // chain and queued first; the text follows on the same chain.
+// Disparo del ratchet de epoch: ofrecer claves efimeras nuevas antes de sellar
+        // payloads del usuario cuando toca. La oferta en si se sella en la cadena actual
+        // y se encola primero; el texto va detras en la misma cadena.
         if (entry.init == null && !sealWithPending && payload.isNotEmpty() &&
             (payload[0] == TEXT || payload[0] == GROUP_TEXT) && entry.session.rekeyDue()
         ) {
@@ -659,13 +659,13 @@ class Messenger(
         return messageId
     }
 
-    // -------------------------------------------------------------- receiving
+    // -------------------------------------------------------------- recibiendo
 
     /**
-     * Entry point for every incoming frame (TCP or relay).
-     * AcceptedPersisted/Duplicate are the only outcomes a transport may ACK
-     * positively or a relay blob may be deleted for without a second thought;
-     * see the deletion policy in docs/relay-protocol-v2.md.
+     * Punto de entrada de cada frame que llega (TCP o relay).
+     * AcceptedPersisted/Duplicate son los unicos resultados que un transporte puede confirmar con ACK
+     * positivo o por los que se puede borrar un blob del relay sin pensarselo dos veces;
+     * haber la politica de borrado en docs/relay-protocol-v2.md.
      */
     fun handleFrame(frame: ByteArray): FrameResult = synchronized(lock) {
         if (frame.size > org.nexus.p2p.transport.Frames.MAX_MESSAGE_BYTES) {
@@ -674,14 +674,14 @@ class Messenger(
         try { vault.batch { process(frame) } } catch (_: Exception) { FrameResult.InternalError }
     }
 
-    /** Outbox quota for user-initiated sends; receipts/control are never blocked by it. */
+    /** Cuota del outbox para envios que hace el usuario; los recibos/control nunca se bloquean por ella. */
     private fun requireOutboxRoom() {
         require(outbox.size < MAX_OUTBOX_ITEMS && outbox.sumOf { it.frame.size } < MAX_OUTBOX_BYTES) {
             "Outbox is full; wait for delivery or expiry."
         }
     }
 
-    /** New-session rate limit per contact and global (fixed hourly window). */
+    /** Limite de ritmo de sesiones nuevas por contacto y global (ventana fija de una hora). */
     private fun allowInitiation(contactId: String, limit: Int = MAX_INIT_PER_CONTACT_HOUR): Boolean {
         val now = clock()
         if (initAttempts.size > 1024) initAttempts.entries.removeAll { now - it.value[0] > 3600_000 }
@@ -694,7 +694,7 @@ class Messenger(
         return true
     }
 
-    /** Drops long-dead sessions so quotas measure live state, also while running. */
+    /** Tira las sesiones muertas hace mucho para que las cuotas midan el estado vivo, tambien en marcha. */
     private fun pruneSessions() {
         val cutoff = clock() - 14L * 24 * 3600 * 1000
         sessions.entries.filter { it.value.session.createdAtMillis < cutoff }
@@ -711,16 +711,16 @@ class Messenger(
                 val initiation = try { Initiation.fromBytes(parts[0]) }
                     catch (_: Exception) { return FrameResult.RejectedInvalid }
                 val packet = parts[1]
-                // Phase 5D: sealed sender — the contact is known only after
-                // the envelope is opened and the signature verified below.
+                // Fase 5D: sealed sender — el contacto solo se conoce despues de
+                // abrir el sobre y verificar la firma de abajo.
                 var contactId = ""
                 var acceptedCreatedAt = 0L
                 var acceptedIdentity = ByteArray(0)
                 val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
                 var pending: SessionEntry? = null
                 if (sessions[Wire.hex(sid)] == null) {
-                    // Anti-replay: an initiation already accepted once never
-                    // creates a second session, even after deletion/restore.
+                    // Anti-replay: una iniciacion ya aceptada una vez nunca
+                    // crea una segunda sesion, ni despues de borrar/restaurar.
                     pruneInitiationSeenLocked()
                     if (vault.get("initSeen/" + initiationSeenKey(initiation)) != null) {
                         return FrameResult.Duplicate
@@ -746,15 +746,15 @@ class Messenger(
                             listener?.onUnknownSender(IdentityVerifier.fingerprint(acceptedIdentity))
                         }
                         session.close()
-                        // Kept in the relay: the contact may be added later.
+                        // Se deja en el relay: igual el contacto se añade luego.
                         return FrameResult.RejectedUnknown
                     }
                     if (sessions.values.count { it.contactId == contactId } >= MAX_SESSIONS_PER_CONTACT) {
                         session.close()
                         return FrameResult.RejectedInvalid
                     }
-                    // Not persisted yet: openPacket stores it only if the first
-                    // packet authenticates, so junk INITs cannot fill the vault.
+                    // Todabia no se guarda: openPacket solo lo guarda si el primer
+                    // paquete se autentica, para que los INIT de basura no llenen el vault.
                     pending = SessionEntry(contactId, session, null)
                 }
                 val result = openPacket(packet, pending)
@@ -765,9 +765,9 @@ class Messenger(
                             Wire.longBytes(acceptedCreatedAt + HybridHandshake.MAX_INIT_AGE_MILLIS)
                         )
                         markPrekeyUsedLocked(initiation.bundleId)
-                        // Responder ephemeral contribution: offer a fresh
-                        // epoch right away so the root stops depending only
-                        // on the initiator and the (short-lived) bundle.
+                        // Aportacion efimera del que responde: ofrecer una epoch nueva
+                        // enseguida para que la raiz deje de depender solo
+                        // del iniciador y del bundle (que dura poco).
                         val contact = contactMap[contactId]
                         if (contact != null) {
                             pending.session.makeRekeyOffer(force = true)?.let { offer ->
@@ -805,7 +805,7 @@ class Messenger(
                 else -> FrameResult.RejectedInvalid
             }
         }
-        if (pending != null) sessions[hex] = pending // first packet authenticated: now persist
+        if (pending != null) sessions[hex] = pending // primer paquete autenticado: ahora si se guarda
         if (entry.init != null) entry.init = null
         saveSession(hex)
         if (opened.plaintext.isEmpty()) return FrameResult.RejectedInvalid
@@ -848,7 +848,7 @@ class Messenger(
                 val groupHex = Wire.hex(f[0])
                 val g = groupMap[groupHex]?.takeIf { !it.left && !it.pending } ?: return FrameResult.RejectedUnknown
                 if (Wire.toLong(f[1]) != g.state.epoch || !f[2].contentEquals(g.state.stateHash())) {
-                    return FrameResult.RejectedInvalid // old epoch / different member set
+                    return FrameResult.RejectedInvalid // epoch vieja / otro conjunto de miembros
                 }
                 if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
                 val added = addMessage(
@@ -886,8 +886,8 @@ class Messenger(
                 FrameResult.AcceptedPersisted
             }
             REKEY_CONFIRM -> {
-                // open() already switched epochs if this packet authenticated
-                // under the pending chain; the MAC binds it to the transcript.
+                // open() ya a cambiado de epoch si este paquete se a autenticado
+                // con la cadena pendiente; el MAC lo ata a la transcripcion.
                 val ack = entry.session.verifyRekeyConfirm(body)
                 saveSession(hex)
                 if (ack != null) {
@@ -900,7 +900,7 @@ class Messenger(
         }
     }
 
-    // ------------------------------------------------------------ networking
+    // ------------------------------------------------------------ red
 
     fun start() {
         synchronized(lock) {
@@ -915,7 +915,7 @@ class Messenger(
             tcp = try {
                 TcpListener(settings.listenPort, ::handleFrame).also { it.start() }
             } catch (_: java.io.IOException) {
-                // Port busy: fall back to any free port (cards carry the real one)
+                // Puerto ocupado: se cae a cualkier puerto libre (las tarjetas llevan el de verdad)
                 TcpListener(0, ::handleFrame).also { it.start() }
             }
             running = true
@@ -923,7 +923,7 @@ class Messenger(
         worker = Thread({
             while (running) {
                 try { flush(); poll() } catch (_: Exception) { }
-                // Phase 5C: jittered poll cadence, no fixed 3 s fingerprint.
+                // Fase 5C: ritmo de consulta con jitter, sin huella fija de 3 s.
                 synchronized(lock) { if (!wake && running) try { lock.wait(PollPolicy.nextDelayMillis(random.nextDouble())) } catch (_: InterruptedException) { }; wake = false }
             }
         }, "nexus-worker").apply { isDaemon = true; start() }
@@ -940,9 +940,9 @@ class Messenger(
     private enum class DeliveryOutcome { TCP_ACCEPTED, RELAY_STORED, FAILED }
 
     /**
-     * One delivery pass over the outbox (also called by the background worker).
-     * A transport ACK or a relay PUT only advances the visible status; 1:1
-     * texts stay queued until the E2E receipt arrives (see openPacket).
+     * Una pasada de entrega por el outbox (tambien la llama el worker de fondo).
+     * Un ACK del transporte o un PUT al relay solo adelanta el estado visible; los textos
+     * 1:1 se quedan en cola asta que yega el recibo E2E (mirar openPacket).
      */
     fun flush() {
         val items = synchronized(lock) {
@@ -1033,8 +1033,8 @@ class Messenger(
             val boxes = sessions.values.flatMap { it.session.tagsToMe() }.map { it to false } + (inbox to true)
             PollContext(relayAddresses(), boxes, identity.signingPublicKey, identity::sign)
         }
-        // Phase 5C: shuffled order so relays cannot link mailboxes by a
-        // fixed polling sequence from the same client.
+        // Fase 5C: orden mezclado para que los relays no puedan enlazar buzones por una
+        // secuencia fija de consultas del mismo cliente.
         for (relay in relays.shuffled(random)) for ((tag, inbox) in mailboxes.shuffled(random)) {
             val claimExpiry = clock() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
             if (!RelayClient.claim(relay, tag, inbox, owner, claimExpiry, signer)) continue
@@ -1073,11 +1073,11 @@ class Messenger(
         update(Wire.ascii("NEXUS/v1/inbox")); digest(identityKey).copyOf(16)
     }
 
-    // ---------------------------------------------------------------- backup
+    // ---------------------------------------------------------------- copia de seguridad
 
     class BackupResult(val phrase: String, val fragments: Int, val stored: Int)
 
-    /** Encrypts the identity, contacts, groups and history, splits them k-of-n and stores them on our relays. */
+    /** Cifra la identidad, contactos, grupos e historial, los parte k-de-n y los guarda en nuestros relays. */
     fun createBackup(password: String, params: BackupManager.Params = BackupManager.Params()): BackupResult {
         val (snapshot, relays) = synchronized(lock) {
             vault.snapshot(listOf("session/", "outbox", "prekeys")) to relayAddresses()
@@ -1087,20 +1087,20 @@ class Messenger(
         val phrase = BackupManager.generatePhrase()
         val shares = BackupManager.createShares(snapshot, phrase, password, params)
         val stored = BackupManager.distribute(shares, phrase, distinct)
-        // Never present the phrase as a created backup unless k fragments landed.
+        // Nunca enseñar la frase como copia creada si no an aterrizado k fragmentos.
         if (stored < params.k) throw CryptoFailure("Solo se guardaron $stored de ${params.k} fragmentos necesarios; copia no creada.")
         return BackupResult(phrase, shares.size, stored)
     }
 
-    /** Restores a backup into this vault. [relays] are "host:port". Sessions are re-established on first message. */
+    /** Restaura una copia en este vault. [relays] son "host:port". Las sesiones se rehacen con el primer mensaje. */
     fun restoreBackup(phrase: String, password: String, relays: List<String>) {
         val addresses = relays.mapNotNull { Address.parse("relay:$it") }
         val shares = BackupManager.collect(phrase, addresses)
         val snapshot = BackupManager.recover(shares, phrase, password)
         validateSnapshot(snapshot)
         synchronized(lock) {
-            // Replace, never merge: previous identity/contacts/sessions/outbox
-            // disappear. Prekeys are dropped so loadAll rotates fresh ones.
+            // Sustituir, nunca mezclar: la identidad/contactos/sesiones/outbox de antes
+            // desaparecen. Las prekeys se tiran para que loadAll rote unas nuevas.
             vault.batch {
                 vault.replaceAll(snapshot, dropPrefixes = listOf("session/", "outbox", "prekeys"))
             }
@@ -1108,7 +1108,7 @@ class Messenger(
         reload()
     }
 
-    /** Parses every entry a restore would load, before touching current state. */
+    /** Parsea cada entrada que cargaria una restauracion, antes de tocar el estado actual. */
     private fun validateSnapshot(snapshot: ByteArray) {
         val fields = Wire.split(snapshot)
         if (fields.size % 2 != 0) throw CryptoFailure("Backup content is corrupt.")
@@ -1145,7 +1145,7 @@ const val GROUP_UPDATE: Byte = 4
         const val REKEY_CONFIRM: Byte = 7
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
-        // Phase 2 anti-DoS caps (see docs/dos-limits.md).
+        // Topes anti-DoS de la fase 2 (mirar docs/dos-limits.md).
         const val MAX_TEXT_CHARS = 16_000
         const val MAX_TEXT_BYTES = 64 * 1024
         const val MAX_GROUP_UPDATE_BYTES = 192 * 1024

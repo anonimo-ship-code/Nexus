@@ -1,8 +1,8 @@
 package org.nexus.p2p.messaging
 
-/** Chat history window (movil M2): render only the latest page so a
- * long conversation cannot exhaust RAM on an old phone. Older
- * messages stay in the Vault; this only bounds what the UI holds. */
+/** Ventana del historial del chat (movil M2): se pinta solo la ultima pagina para que una
+ * conversacion larga no se coma la RAM de un movil viejo. Los mensajes viejos se quedan
+ * en el Vault; esto solo pone un tope a lo que guarda la UI. */
 object HistoryWindow {
     const val PAGE_SIZE = 200
     fun <T> latest(items: List<T>): List<T> =

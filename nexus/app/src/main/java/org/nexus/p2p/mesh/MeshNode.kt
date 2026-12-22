@@ -12,23 +12,23 @@ import org.nexus.p2p.security.Wire
 import org.nexus.p2p.transport.Frames
 
 enum class MeshMode {
-    /** Bluetooth network disabled. */
+    /** Red Bluetooth desactivada. */
     OFF,
-    /** Uses the mesh for the user's own messages only; stores nothing from others. */
+    /** Usa la mesh solo para los mensajes propios del usuario; no guarda nada de otros. */
     ENDPOINT,
-    /** Also carries encrypted messages of other people (opt-in, automatic, quota-limited). */
+    /** Tambien lleva mensajes cifrados de otra jente (opt-in, automatico, con cuota). */
     RELAY
 }
 
 /**
- * Store-and-forward node for the Bluetooth mesh. It handles opaque, already end-to-end encrypted frames
- * labelled with the same rotating 16-byte tags used by internet relays, so it never learns who talks to whom.
+ * Nodo store-and-forward para la mesh Bluetooth. Trata frames opacos, ya cifrados de extremo a extremo,
+ * etiquetados con los mismos tags rotativos de 16 bytes que usan los relays de internet, asi nunca sabe quien abla con quien.
  *
- * Two nodes that meet run [session]: they swap inventories, request what they lack and exchange blobs.
- * - A blob whose tag belongs to us ([interestTags]) is handed to [deliver] and consumed.
- * - A relaying node also keeps blobs of others (hop-limited, TTL-limited, quota-limited) and passes them on.
- * - A non-relaying node only ever shares the blobs it published itself.
- * The transport (Bluetooth, or sockets in tests) only has to provide a pair of streams.
+ * Dos nodos que se encuentran ejecutan [session]: se intercambian inventarios, piden lo que les falta y se pasan blobs.
+ * - Un blob cuyo tag es nuestro ([interestTags]) se pasa a [deliver] y se consume.
+ * - Un nodo que hace de relay tambien guarda blobs de otros (con limite de saltos, de TTL y de cuota) y los pasa.
+ * - Un nodo que no hace de relay solo comparte los blobs que a publicado el mismo.
+ * El transporte (Bluetooth, o sockets en los tests) solo tiene que dar un par de streams.
  */
 class MeshNode(
     private val interestTags: () -> Collection<ByteArray>,
@@ -40,7 +40,7 @@ class MeshNode(
     @Volatile var relaying = false
 
     private class Entry(val id: ByteArray, val tag: ByteArray, val blob: ByteArray, val expiresAt: Long, val hops: Int, val own: Boolean)
-    /** Inventory record as seen on the wire in v2: salted hashes, never the real tag/id. */
+    /** Registro de inventario tal como se ve en el cable en v2: hashes con salt, nunca el tag/id de verdad. */
     private class Record(val tagProof: ByteArray, val ephemeralId: ByteArray, val ttlSeconds: Int, val hops: Int)
 
     private val store = LinkedHashMap<String, Entry>()
@@ -48,10 +48,10 @@ class MeshNode(
     private var relayedBytes = 0L
     private var relayedCount = 0
 
-    /** Blobs of other people currently carried, and their total size. */
+    /** Blobs de otra gente que se llevan ahora, y su tamaño total. */
     @Synchronized fun carried(): Pair<Int, Long> = relayedCount to relayedBytes
 
-    /** Queues one of our own outgoing frames for the mesh. Idempotent. */
+    /** Encola uno de nuestros frames salientes para la mesh. Idempotente. */
     @Synchronized fun publish(tag: ByteArray, ttlSeconds: Int, frame: ByteArray): Boolean {
         if (frame.size > MAX_BLOB_BYTES || tag.size != 16) return false
         purge()
@@ -64,9 +64,9 @@ class MeshNode(
     }
 
     /**
-     * One synchronisation with a peer. Blocking; symmetric (both sides run the same code).
-     * Writes go through their own thread: on a real Bluetooth link both phones may have megabytes to send
-     * at once, and if each blocked in write() waiting for the other to read, the session would deadlock.
+     * Una sincronizacion con otro nodo. Bloqueante; simetrica (los dos lados ejecutan el mismo codigo).
+     * Las escrituras van por su propio hilo: en un enlace Bluetooth de verdad los dos moviles igual tienen megas que mandar
+     * a la vez, y si cada uno se bloqueara en write() esperando a que el otro lea, la sesion se quedaria en deadlock.
      */
     fun session(input: DataInputStream, output: DataOutputStream) {
         val writer = AsyncWriter(output)
@@ -89,7 +89,7 @@ class MeshNode(
             }
         }
 
-        /** [wait]: let queued data drain (normal end). Otherwise drop it (peer misbehaved or went away). */
+        /** [wait]: dejar que los datos en cola se vacien (final normal). Si no, tirarlos (el otro se a portado mal o se a ido). */
         fun close(wait: Boolean) {
             executor.shutdown()
             if (wait) executor.awaitTermination(20, TimeUnit.SECONDS) else executor.shutdownNow()
@@ -98,19 +98,19 @@ class MeshNode(
         fun failure(): Throwable? = error.get()
     }
 
-    /** The protocol itself. Returns true only if every phase completed. */
+    /** El protocolo en si. Devuelve true solo si todas las fases se an echo bien. */
     private fun run(input: DataInputStream, output: AsyncWriter): Boolean {
-        // Phase 5C (mesh v2): fresh session salt, no relay-role announcement,
-        // and an inventory of salted hashes instead of real tags/ids. A v1
-        // peer is refused: accepting it would reopen the inventory leak,
-        // since an attacker would simply present as v1.
+        // Fase 5C (mesh v2): salt de sesion nuevo, sin anunciar el papel de relay,
+        // y un inventario de hashes con salt en vez de tags/ids de verdad. Un nodo
+        // v1 se rechaza: aceptarlo volveria a abrir la fuga del inventario,
+        // porque un atacante simplemente se presentaria como v1.
         val mySalt = ByteArray(MeshPrivacy.SALT_BYTES).also(SecureRandom()::nextBytes)
         output.send(byteArrayOf(HELLO, VERSION, 0) + mySalt)
         val hello = receive(input, 3 + MeshPrivacy.SALT_BYTES) ?: return false
         if (hello.size < 3 + MeshPrivacy.SALT_BYTES || hello[0] != HELLO || hello[1] != VERSION) return false
         val peerSalt = hello.copyOfRange(3, 3 + MeshPrivacy.SALT_BYTES)
 
-        // 1. Inventory (capped and shuffled: no full store, no age order)
+        // 1. Inventario (con tope y mezclado: nada de almacen entero ni orden por edad)
         val shared = synchronized(this) { purge(); store.values.filter { shareable(it) }.shuffled().take(MAX_INVENTORY) }
         val inventory = ByteArrayOutputStream()
         inventory.write(INVENTORY.toInt())
@@ -123,10 +123,10 @@ class MeshNode(
         output.send(inventory.toByteArray())
         val peerInventory = parseInventory(receive(input, 1 + MAX_INVENTORY * RECORD_BYTES) ?: return false)
 
-        // 2. Request what we lack and may use. We recognise our own
-        // mailboxes by their salted proof; a relaying node asks blindly
-        // (bounded by MAX_WANT and the per-session store cap) because the
-        // real tag is only revealed with blobs it actually receives.
+        // 2. Pedir lo que nos falta y podemos usar. Reconocemos nuestros propios
+        // buzones por su prueba con salt; un nodo relay pide a ciegas
+        // (con tope MAX_WANT y el tope de almacen por sesion) porque el
+        // tag de verdad solo se enseña con los blobs que recibe de verdad.
         val interest = interestTags().map(Wire::hex).toSet()
         val interestProofs = interestTags().map { Wire.hex(MeshPrivacy.tagProof(it, peerSalt)) }.toSet()
         val wanted = peerInventory.distinctBy { Wire.hex(it.ephemeralId) }
@@ -137,7 +137,7 @@ class MeshNode(
         val peerWant = receive(input, 1 + MAX_WANT * 8) ?: return false
         if (peerWant.isEmpty() || peerWant[0] != WANT || (peerWant.size - 1) % 8 != 0) return false
 
-        // 3. Send what the peer asked for
+        // 3. Mandar lo que el otro a pedido
         val outgoing = ArrayList<ByteArray>()
         var budget = MAX_SESSION_BYTES
         synchronized(this) {
@@ -154,7 +154,7 @@ class MeshNode(
         }
         output.send(byteArrayOf(BLOBS) + Wire.concat(outgoing))
 
-        // 4. Receive
+        // 4. Recibir
         val blobs = receive(input, MAX_SESSION_BYTES + 64 * 1024) ?: return false
         if (blobs.isEmpty() || blobs[0] != BLOBS) return false
         val wantedEphemeral = wanted.map { Wire.hex(it.ephemeralId) }.toSet()
@@ -167,10 +167,10 @@ class MeshNode(
             if (blob.isEmpty() || blob.size > MAX_BLOB_BYTES) continue
             received += blob.size
             if (received > MAX_SESSION_BYTES) break
-            val id = idOf(f[0], blob) // binds tag and content: a relabelled copy is a different message
+            val id = idOf(f[0], blob) // ata el tag y el contenido: una copia reetiquetada es otro mensaje
             val key = Wire.hex(id)
-            // The blob must be the one advertised under this ephemeral id;
-            // anything else (including relabelled copies) is ignored.
+            // El blob tiene que ser el anunciado con este id efimero;
+            // cualkier otra cosa (incluidas copias reetiquetadas) se ignora.
             if (Wire.hex(MeshPrivacy.ephemeralId(id, peerSalt)) !in wantedEphemeral) continue
             if (synchronized(this) { store.containsKey(key) || seen.containsKey(key) }) continue
             val tagHex = Wire.hex(f[0])
@@ -198,7 +198,7 @@ class MeshNode(
         val key = Wire.hex(e.id)
         if (store.containsKey(key)) return false
         if (relayedCount >= maxRelayedBlobs || relayedBytes + e.blob.size > maxRelayedBytes) return false
-        // One tag (one mailbox) cannot hog the store, and one encounter cannot fill it.
+        // Un tag (un buzon) no puede acaparar el almacen, y un encuentro no lo puede llenar.
         if (store.values.count { !it.own && it.tag.contentEquals(e.tag) } >= MAX_RELAYED_PER_TAG) return false
         store[key] = e
         relayedCount++
@@ -206,7 +206,7 @@ class MeshNode(
         return true
     }
 
-    /** Forgets everything carried for others (used when the user leaves the relay role). */
+    /** Olvida todo lo que se lleva para otros (se usa cuando el usuario deja el papel de relay). */
     @Synchronized fun clearRelayed() {
         store.values.removeAll { !it.own }
         relayedCount = 0
@@ -236,7 +236,7 @@ class MeshNode(
         }
     }
 
-    /** Every phase has its own size limit, so a hostile peer cannot make us allocate megabytes for a 16-byte message. */
+    /** Cada fase tiene su propio limite de tamaño, para que un nodo hostil no nos haga reservar megas por un mensaje de 16 bytes. */
     private fun receive(input: DataInputStream, max: Int): ByteArray? = Frames.read(input, max)
 
     companion object {

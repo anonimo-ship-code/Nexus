@@ -33,12 +33,12 @@ import org.nexus.p2p.transport.RelayClient
  * si ni siquiera ay k indices por franja, parcial si se podria reconstruir pero
  * faltan replicas, completa solo con las 3 replicas de cada parte.
  *
- * Esto es el motor, todabia sin UI ni enganche en Messenger: el transporte es
- * una interfaz, con la implementacion real por rele ([TransporteReleCopias]) i
- * la de memoria en los tests. El guardian sondea su buzon semanal con
- * [GuardianCopias.sondearBuzon] i el dueño recoge respuestas tardias con
- * [ColocadorCopias.recogerRespuestas]; quien los llama periodicamente (el
- * servicio, Ajustes) viene con el consentimiento en la fase 7F.
+ * Fase 7F: la oferta NXB3P2 lleva tambien el token de reparacion i el
+ * compromiso de reto de esa parte, k era el pendiente de la 7E. Asi el
+ * guardian k acepta ya puede retar a otros i reparar sin esperar al dueño.
+ * Las ofertas NXB3P1 viejas se siguen aceptando, sin esos dos campos.
+ * El enganche con Messenger, Ajustes, Bluetooth i el trabajo periodico vive
+ * en BackupNode.kt; esto sigue siendo el motor de colocacion.
  */
 
 /** Clave X25519 de copias de un guardian: la publica va en su ANUNCIO de la tabla. */
@@ -205,13 +205,16 @@ class TransporteReleCopias(private val timeoutMs: Int = 8000) : TransporteCopias
  * Nunca se borra una parte aceptada para hacer sitio a otra.
  */
 class AlmacenPartes(
-    val cuotaBytes: Long = CUOTA_DEFECTO,
+    cuotaBytes: Long = CUOTA_DEFECTO,
     private val reloj: () -> Long = System::currentTimeMillis
 ) {
     private class Guardada(val raw: ByteArray, val info: DistributedBackup.PartInfo, var caducaEn: Long)
 
     private val partes = LinkedHashMap<String, Guardada>()
     private var bytes = 0L
+
+    /** Cuota actual. Bajarla no borra lo aceptado: solo deja de entrar lo nuevo. */
+    @Volatile var cuotaBytes: Long = cuotaBytes
 
     val cantidad: Int get() = synchronized(this) { purgarCaducadas(); partes.size }
     val bytesUsados: Long get() = synchronized(this) { purgarCaducadas(); bytes }
@@ -273,6 +276,18 @@ class AlmacenPartes(
             bytes -= muerta.raw.size
         }
         return muertas.size
+    }
+
+    /** Borra una parte concreta, por ejemplo al llegar su REVOCA. */
+    @Synchronized
+    fun borrarParte(numeroCopia: ByteArray, epoca: Long, franja: Int, indice: Int): Boolean {
+        val guardada = partes.values.firstOrNull {
+            it.info.copyNumber.contentEquals(numeroCopia) && it.info.epoch == epoca &&
+                it.info.stripe == franja && it.info.index == indice
+        } ?: return false
+        partes.remove(claveDe(guardada.info))
+        bytes -= guardada.raw.size
+        return true
     }
 
     /** Borra todo lo guardado (interruptor apagado en 7F). Devuelve cuantas eran. */
@@ -347,7 +362,9 @@ class GuardianCopias(
     private val powBits: Int = EntradasTabla.POW_BITS,
     @Volatile var aceptando: Boolean = false,
     atendedorPeticiones: AtendedorPeticiones? = null,
-    atendedorRetos: AtendedorRetosYReparacion? = null
+    atendedorRetos: AtendedorRetosYReparacion? = null,
+    private val alAceptarParte: (OfertasCopias.Oferta) -> Unit = {},
+    private val atendedorGossip: ((ByteArray) -> AtendedorPeticiones.Entrega?)? = null
 ) {
     val numeroUsuario: ByteArray = DistributedBackup.userNumber(identidad.signingPublicKey)
 
@@ -374,6 +391,7 @@ class GuardianCopias(
         val oferta = OfertasCopias.parse(plano)
             ?: return atendedor.procesarPlano(plano)?.sobre
                 ?: atendedorRetosYReparacion.procesarPlano(plano)?.sobre
+                ?: atendedorGossip?.invoke(plano)?.sobre
         val respuesta = decidir(oferta)
         return SobresCopias.sellar(oferta.claveRespuesta, respuesta)
     }
@@ -433,6 +451,9 @@ class GuardianCopias(
         // viaja de vuelta al dueño para k su tabla lo vea ya sin esperar gossip.
         tabla.agregar(oferta.manifiestoEntrada)
         tabla.agregar(guarda)
+        // Token de reparacion, compromiso i manifiesto quedan guardados por
+        // el nodo para retar i reparar luego sin el dueño en linea.
+        try { alAceptarParte(oferta) } catch (_: Exception) { }
         return OfertasCopias.respuesta(true, null, oferta, guarda)
     }
 
@@ -472,6 +493,7 @@ class GuardianCopias(
                         // oferta de reparacion de la 7E.
                         val entrega = atendedor.procesarPlano(plano)
                             ?: atendedorRetosYReparacion.procesarPlano(plano)
+                            ?: atendedorGossip?.invoke(plano)
                         if (entrega != null) {
                             transporte.depositar(
                                 entrega.rele, entrega.etiqueta,
@@ -508,7 +530,9 @@ object OfertasCopias {
         val releRespuesta: String,
         val etiquetaRespuesta: ByteArray,
         val claveRespuesta: ByteArray,
-        val caducaEn: Long
+        val caducaEn: Long,
+        val tokenReparacion: ByteArray = ByteArray(0),
+        val compromisoReto: ByteArray = ByteArray(0)
     )
 
     fun crear(
@@ -521,28 +545,39 @@ object OfertasCopias {
         releRespuesta: String,
         etiquetaRespuesta: ByteArray,
         claveRespuesta: ByteArray,
-        caducaEn: Long
+        caducaEn: Long,
+        tokenReparacion: ByteArray = ByteArray(0),
+        compromisoReto: ByteArray = ByteArray(0)
     ): ByteArray {
         val parte = creada.parts[franja * DistributedBackup.N + indice]
         val info = DistributedBackup.parsePart(parte)
             ?: throw CryptoFailure("Part does not verify.")
+        val conReparacion = tokenReparacion.isNotEmpty() || compromisoReto.isNotEmpty()
         val campos = listOf(
-            Wire.ascii("NXB3P1"), claves.copyNumber, claves.ownerPublicKey,
+            Wire.ascii(if (conReparacion) "NXB3P2" else "NXB3P1"),
+            claves.copyNumber, claves.ownerPublicKey,
             Wire.longBytes(creada.epoch), Wire.intBytes(franja), Wire.intBytes(indice),
             info.partHash, token, parte, creada.manifest, manifiestoEntrada,
             Wire.utf8(releRespuesta), etiquetaRespuesta, claveRespuesta,
             Wire.longBytes(caducaEn)
-        )
+        ) + if (conReparacion) listOf(tokenReparacion, compromisoReto) else emptyList()
         return Wire.concat(campos + claves.sign(Wire.concat(campos)))
     }
 
     /** Parse estricto con firma del dueño de la copia. Basura o falsificado: null. */
     fun parse(plano: ByteArray): Oferta? = try {
-        val f = Wire.split(plano, maxFields = 16, maxFieldBytes = 256 * 1024)
-        if (f.size != 16 || Wire.string(f[0]) != "NXB3P1" ||
+        val f = Wire.split(plano, maxFields = 18, maxFieldBytes = 256 * 1024)
+        val version = if (f.isEmpty()) "" else Wire.string(f[0])
+        val camposEsperados = when (version) {
+            "NXB3P1" -> 16
+            "NXB3P2" -> 18
+            else -> -1
+        }
+        if (f.size != camposEsperados ||
             f[1].size != DistributedBackup.NUMBER_BYTES || f[2].size != 32 ||
             f[3].size != 8 || f[4].size != 4 || f[5].size != 4 || f[6].size != 64 ||
-            f[12].size != 16 || f[13].size != 32 || f[14].size != 8 || f[15].size != 64
+            f[12].size != 16 || f[13].size != 32 || f[14].size != 8 ||
+            f.last().size != 64
         ) {
             null
         } else {
@@ -550,17 +585,37 @@ object OfertasCopias {
             val franja = Wire.toInt(f[4])
             val indice = Wire.toInt(f[5])
             val tokenCaduca = caducidadToken(f[7])
+            val tokenReparacion = if (version == "NXB3P2") f[15] else ByteArray(0)
+            val compromiso = if (version == "NXB3P2") f[16] else ByteArray(0)
+            // Si vienen token i compromiso tienen k ser de esta parte exacta:
+            // un token de otra parte no se guarda ni se usa para reparar.
+            val reparacionValida = version == "NXB3P1" || run {
+                val tokenInfo = TokensReparacion.parse(tokenReparacion)
+                val compromisoInfo = CompromisosReto.parse(compromiso)
+                tokenInfo != null && compromisoInfo != null &&
+                    tokenInfo.numeroCopia.contentEquals(f[1]) &&
+                    tokenInfo.claveDueno.contentEquals(f[2]) &&
+                    tokenInfo.epoca == epoca && tokenInfo.franja == franja &&
+                    tokenInfo.indice == indice && tokenInfo.hashParte.contentEquals(f[6]) &&
+                    compromisoInfo.numeroCopia.contentEquals(f[1]) &&
+                    compromisoInfo.claveDueno.contentEquals(f[2]) &&
+                    compromisoInfo.epoca == epoca && compromisoInfo.franja == franja &&
+                    compromisoInfo.indice == indice &&
+                    compromisoInfo.hashParte.contentEquals(f[6])
+            }
             val valido = epoca >= 0 && franja in 0 until 64 &&
                 indice in 0 until DistributedBackup.N && tokenCaduca != null &&
+                reparacionValida &&
                 SobresCopias.sha512("NEXUS/copy-number/v1", f[2])
                     .copyOf(DistributedBackup.NUMBER_BYTES).contentEquals(f[1]) &&
-                IdentityVerifier.verify(f[2], Wire.concat(f.dropLast(1)), f[15])
+                IdentityVerifier.verify(f[2], Wire.concat(f.dropLast(1)), f.last())
             if (!valido) {
                 null
             } else {
                 Oferta(
                     f[1], f[2], epoca, franja, indice, f[6], f[7], tokenCaduca!!,
-                    f[8], f[9], f[10], Wire.string(f[11]), f[12], f[13], Wire.toLong(f[14])
+                    f[8], f[9], f[10], Wire.string(f[11]), f[12], f[13], Wire.toLong(f[14]),
+                    tokenReparacion, compromiso
                 )
             }
         }
@@ -652,6 +707,26 @@ class ColocadorCopias(
     private val pendientes = ArrayList<RespuestaPendiente>()
     private val random = SecureRandom()
 
+    // Token de reparacion i compromiso por parte, creados una vez por pasada
+    // i repartidos igual a las 3 replicas: el maximo de usos cuenta entre
+    // todas, no tres veces.
+    private val reparacionPorParte = HashMap<String, Pair<ByteArray, ByteArray>>()
+
+    /** Etiquetas de respuesta pendientes, para reconocer sobres por Bluetooth. */
+    fun etiquetasPendientes(): List<ByteArray> = pendientes.map { it.etiqueta.copyOf() }
+
+    /** Acepta una respuesta k vino por malla en vez de por el buzon temporal. */
+    fun aceptarRespuestaSobre(sobre: ByteArray): Boolean {
+        for (pendiente in pendientes.toList()) {
+            val plano = SobresCopias.abrir(pendiente.claveRespuesta, sobre) ?: continue
+            val respuesta = OfertasCopias.parseRespuesta(plano) ?: continue
+            pendientes.remove(pendiente)
+            return respuesta.aceptada && respuesta.guarda != null &&
+                tabla.agregar(respuesta.guarda)
+        }
+        return false
+    }
+
     /**
      * Una pasada de colocacion. Publica el manifiesto en la tabla propia,
      * reparte ofertas por rondas de replica (primero un indice distinto por
@@ -728,7 +803,7 @@ class ColocadorCopias(
         val quedan = ArrayList<RespuestaPendiente>()
         for (pendiente in pendientes) {
             val direccion = Address.parse("relay:${pendiente.rele}")
-            if (direccion == null) continue
+            if (direccion == null) { quedan += pendiente; continue }
             val claimOk = RelayClient.claim(
                 direccion, pendiente.etiqueta, false,
                 pendiente.identidadEfimera.signingPublicKey,
@@ -778,7 +853,7 @@ class ColocadorCopias(
     ): List<EntradaTabla> {
         val ahora = reloj()
         return tabla.voluntarios()
-            .filter { it.reles.isNotEmpty() && it.cuotaBytes >= DistributedBackup.PART_BYTES && it.claveX25519 != null }
+            .filter { it.cuotaBytes >= DistributedBackup.PART_BYTES && it.claveX25519 != null }
             .sortedWith(
                 compareBy<EntradaTabla> { grupoAntiguedad(it, ahora) }
                     .thenBy {
@@ -823,11 +898,23 @@ class ColocadorCopias(
         )
         val claveRespuesta = ClaveCopiasGuardian.generar()
         val etiquetaRespuesta = ByteArray(16).also(random::nextBytes)
-        val releRespuesta = candidato.reles.first()
+        val releRespuesta = candidato.reles.firstOrNull() ?: "mesh"
+        // Pendiente de la 7E cerrado: cada guardian recibe, dentro de la
+        // oferta firmada, el token para reparar esta parte i el compromiso
+        // para retar a las otras replicas. Sin esto la reparacion dependia
+        // de k alguien le pasara esos datos por otro lado.
+        val (tokenReparacion, compromiso) = reparacionPorParte.getOrPut("$franja|$indice") {
+            TokensReparacion.crear(
+                claves, creada.epoch, franja, indice, info.partHash,
+                maxUsos = 8,
+                caducaEn = reloj() + 90L * 24 * 3600 * 1000
+            ) to CompromisosReto.crear(claves, parte)
+        }
         val oferta = OfertasCopias.crear(
             claves, creada, franja, indice, token, manifiestoEntrada,
             releRespuesta, etiquetaRespuesta, claveRespuesta.publica,
-            reloj() + BuzonCopias.TTL_SOBRE_SEGUNDOS * 1000L
+            reloj() + BuzonCopias.TTL_SOBRE_SEGUNDOS * 1000L,
+            tokenReparacion, compromiso
         )
         val sobre = SobresCopias.sellar(candidato.claveX25519!!, oferta)
         val etiqueta = BuzonCopias.etiqueta(candidato.numeroFirmante, reloj())

@@ -32,11 +32,9 @@ import org.nexus.p2p.transport.RelayClient
  * diseño, i si tampoco ay, error honesto con los numeros: nada de estados a
  * medias ni de fingir k se restauro.
  *
- * Esto es el motor, todabia sin UI: kien lo llama al restaurar (Ajustes) i
- * kien sondea buzones periodicamente viene con el consentimiento en la 7F.
- * El guardian atiende peticiones desde su buzon semanal gracias al enganche
- * minimo en [GuardianCopias], k delega en [AtendedorPeticiones] los sobres k
- * no son ofertas de colocacion.
+ * Fase 7F: el enganche con Ajustes vive en BackupNode.kt, k primero siembra
+ * la tabla desde los reles dados i luego llama aki. Las respuestas k vengan
+ * por Bluetooth entran por [RestauradorCopias.aceptarRespuestaSobre].
  */
 
 /** Formato de la peticion invisible i de su respuesta, dentro del sobre cifrado. */
@@ -280,6 +278,22 @@ class RestauradorCopias(
 
     private val pendientes = ArrayList<Pendiente>()
     private val partesCache = HashMap<String, ByteArray>()
+
+    /** Etiquetas de respuesta pendientes, para reconocer sobres por Bluetooth. */
+    fun etiquetasPendientes(): List<ByteArray> = pendientes.map { it.etiqueta.copyOf() }
+
+    /** Acepta una parte k vino por malla i la deja en cache para restaurar. */
+    fun aceptarRespuestaSobre(sobre: ByteArray): Boolean {
+        for (pendiente in pendientes.toList()) {
+            val parte = abrirRespuesta(
+                pendiente.claveRespuesta, sobre, pendiente.numeroCopia,
+                pendiente.epoca, pendiente.franja, pendiente.indice, pendiente.nonce
+            ) ?: continue
+            pendientes.remove(pendiente)
+            return guardarEnCache(parte)
+        }
+        return false
+    }
     private val random = SecureRandom()
 
     /**
@@ -352,7 +366,7 @@ class RestauradorCopias(
         val quedan = ArrayList<Pendiente>()
         for (pendiente in pendientes) {
             val direccion = Address.parse("relay:${pendiente.rele}")
-            if (direccion == null) continue
+            if (direccion == null) { quedan += pendiente; continue }
             val claimOk = RelayClient.claim(
                 direccion, pendiente.etiqueta, false,
                 pendiente.identidadEfimera.signingPublicKey,
@@ -415,7 +429,6 @@ class RestauradorCopias(
                 for (guarda in tabla.guardianesDe(claves.copyNumber, manifiesto.epoch, franja, indice)) {
                     val anuncio = tabla.anuncioDe(guarda.numeroFirmante) ?: continue
                     val claveGuardian = anuncio.claveX25519 ?: continue
-                    if (anuncio.reles.isEmpty()) continue
                     val parte = pedirParte(claves, manifiesto, anuncio, claveGuardian, franja, indice)
                     if (parte != null) {
                         guardarEnCache(parte)
@@ -443,7 +456,7 @@ class RestauradorCopias(
         val nonce = ByteArray(16).also(random::nextBytes)
         val peticion = PeticionesCopias.crear(
             claves, manifiesto.epoch, franja, indice,
-            anuncio.reles.first(), etiquetaRespuesta, claveRespuesta.publica,
+            anuncio.reles.firstOrNull() ?: "mesh", etiquetaRespuesta, claveRespuesta.publica,
             reloj(), nonce
         )
         val sobre = SobresCopias.sellar(claveGuardian, peticion)
@@ -459,7 +472,7 @@ class RestauradorCopias(
                     ByteArray(32).also(random::nextBytes)
                 )
                 pendientes += Pendiente(
-                    anuncio.reles.first(), etiquetaRespuesta, identidadEfimera,
+                    anuncio.reles.firstOrNull() ?: "mesh", etiquetaRespuesta, identidadEfimera,
                     claveRespuesta, claves.copyNumber.copyOf(), manifiesto.epoch,
                     franja, indice, nonce
                 )

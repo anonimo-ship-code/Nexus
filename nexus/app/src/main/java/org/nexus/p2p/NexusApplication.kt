@@ -27,7 +27,7 @@ class NexusApplication : Application() {
     val cryptoReadiness: CryptoReadiness by lazy { BouncyCastleCryptoEngine }
 
     @Volatile private var started = 0
-    /** True while any NEXUS screen is visible (no notifications then). */
+    /** True mientras se vea alguna pantalla de NEXUS (entonces sin notificaciones). */
     val inForeground: Boolean get() = started > 0
 
     var backgroundEnabled: Boolean
@@ -40,28 +40,28 @@ class NexusApplication : Application() {
         } catch (_: IllegalArgumentException) { MeshMode.OFF }
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putString("mesh_mode", value.name).apply() }
 
-    /** True once the user has answered the "join the network?" question. */
+    /** True cuando el usuario ya a respondido a la pregunta de "join the network?". */
     var meshAsked: Boolean
         get() = getSharedPreferences("nexus", Context.MODE_PRIVATE).getBoolean("mesh_asked", false)
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("mesh_asked", value).apply() }
 
     /**
-     * Phase 5C: publishing the LAN address in the contact card is opt-in
-     * (off by default). The card still carries relays and any public
-     * addresses configured in Settings; turning this on restores direct
-     * LAN delivery at the cost of revealing the local IP to card holders.
+     * Fase 5C: publicar la direccion LAN en la tarjeta de contacto es opt-in
+     * (apagado por defecto). La tarjeta sigue llevando relays i cualquier direccion publica
+     * configurada en Settings; encender esto buelve a dar entrega directa por
+     * LAN a cambio de enseñar la IP local a quien tenga la tarjeta.
      */
     var publishLocalAddresses: Boolean
         get() = getSharedPreferences("nexus", Context.MODE_PRIVATE).getBoolean("publish_local", false)
         set(value) { getSharedPreferences("nexus", Context.MODE_PRIVATE).edit().putBoolean("publish_local", value).apply() }
 
-    /** Mesh store-and-forward node shared by the Bluetooth transport and the messenger. */
+    /** Nodo mesh store-and-forward compartido por el transporte Bluetooth i el messenger. */
     val mesh: MeshNode by lazy { MeshNode({ messenger.interestTags() }, { messenger.handleFrame(it).consumed }) }
 
     private var bluetooth: BluetoothMeshTransport? = null
     val bluetoothRunning: Boolean get() = bluetooth?.isRunning == true
 
-    /** Applies the saved mesh mode: relay role, message hand-off and the Bluetooth radio. Safe to call repeatedly. */
+    /** Aplica el modo mesh guardado: rol de relay, entrega de mensajes i la radio Bluetooth. Se puede llamar las veces k sea sin problema. */
     @Synchronized
     fun applyMeshMode() {
         val mode = meshMode
@@ -79,8 +79,8 @@ class NexusApplication : Application() {
     private val crashFile get() = File(filesDir, "last_crash.txt")
 
     /**
-     * Returns and deletes the minimized crash record (time + error class),
-     * if any. A legacy stack-trace file is discarded without being shown.
+     * Debuelve i borra el registro de crash minimizado (hora + clase del error),
+     * si lo ay. Un archivo legacy con stack trace se tira sin enseñarlo.
      */
     fun takeLastCrash(): String? {
         val text = crashFile.takeIf { it.exists() }?.readText() ?: return null
@@ -100,8 +100,8 @@ class NexusApplication : Application() {
             override fun onActivityStarted(activity: Activity) { started++ }
             override fun onActivityStopped(activity: Activity) {
                 started--
-                // Phase 5B: last screen gone = app in background; the
-                // auto-lock timeout counts from here.
+                // Fase 5B: ultima pantalla fuera = app en segundo plano; el
+                // timeout del autobloqueo cuenta desde aqui.
                 if (started == 0) AppLock.markBackgrounded()
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
@@ -129,7 +129,7 @@ class NexusApplication : Application() {
             main.post { listeners.forEach { it.onUnknownSender(fingerprint) } }.let { }
     }
 
-    /** Opens the encrypted vault on first use. Throws if the vault cannot be decrypted. */
+    /** Abre el vault cifrado en el primer uso. Lanza excepcion si el vault no se puede descifrar. */
     val messenger: Messenger by lazy {
         val key = AndroidKeystoreMasterKey(this).load()
         Messenger(Vault(File(filesDir, "nexus.vault"), key), { if (publishLocalAddresses) localHosts() else emptyList() })
@@ -144,12 +144,12 @@ class NexusApplication : Application() {
         if (!enabled) { relay?.stop(); relay = null }
     }
 
-    /** Phase 5C: bytes stored for others by our relay (0 if never used). */
+    /** Fase 5C: bytes guardados para otros por nuestro relay (0 si nunca se uso). */
     fun relayStorageBytes(): Long = try {
         File(filesDir, "relay").listFiles()?.sumOf { it.length() } ?: 0L
     } catch (_: Exception) { 0L }
 
-    /** Phase 5C: drops every blob our relay carries for others. */
+    /** Fase 5C: tira todos los blobs k nuestro relay lleva para otros. */
     fun purgeRelayStore() {
         relay?.purgeAll()
         try { File(filesDir, "relay").listFiles()?.forEach { if (it.name.endsWith(".blob")) it.delete() } } catch (_: Exception) { }

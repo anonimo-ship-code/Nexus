@@ -10,7 +10,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 internal object QrImage {
-    /** Black-on-white QR (quiet zone included), scaled by whole modules to roughly [sizePx]. */
+    /** QR negro sobre blanco (quiet zone incluida), escalado por modulos enteros asta mas o menos [sizePx]. */
     fun render(text: String, sizePx: Int): Bitmap {
         val matrix = encode(text)
         val scale = maxOf(1, sizePx / matrix.width)

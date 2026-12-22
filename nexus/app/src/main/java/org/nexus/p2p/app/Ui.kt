@@ -51,12 +51,12 @@ internal fun Context.input(hint: String, value: String = "", lines: Int = 1): Ed
     if (lines > 1) { minLines = lines; gravity = android.view.Gravity.TOP }
 }
 
-/** Phase 5A: no screenshots and no content in the recents thumbnail. */
+/** Fase 5A: sin capturas i sin contenido en la miniatura de recientes. */
 internal fun Activity.secureWindow() {
     window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
 }
 
-/** Dialogs have their own window: FLAG_SECURE on the activity is not enough. */
+/** Los dialogos tienen su propia ventana: FLAG_SECURE en la activity no basta. */
 internal fun AlertDialog.Builder.showSecure(): AlertDialog {
     val dialog = create()
     dialog.window?.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -64,7 +64,7 @@ internal fun AlertDialog.Builder.showSecure(): AlertDialog {
     return dialog
 }
 
-/** Password / recovery-phrase field: masked, no suggestions, no autofill, not saved in view state. */
+/** Campo de contraseña / frase de recuperacion: enmascarado, sin sugerencias, sin autofill, no se guarda en el estado de la vista. */
 @SuppressLint("WrongConstant")
 internal fun Context.passwordInput(hint: String): EditText = EditText(this).apply {
     this.hint = hint
@@ -74,7 +74,7 @@ internal fun Context.passwordInput(hint: String): EditText = EditText(this).appl
     isSaveEnabled = false
 }
 
-/** Explicit show/hide toggle for a [passwordInput] field. */
+/** Interruptor esplicito de enseñar/ocultar para un campo [passwordInput]. */
 internal fun Context.passwordToggle(field: EditText): Button {
     lateinit var toggle: Button
     toggle = button("Mostrar") {
@@ -89,8 +89,8 @@ internal fun Context.passwordToggle(field: EditText): Button {
 internal fun Context.toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
 internal fun Context.copyToClipboard(label: String, text: String) {
-    // Phase 5A: card / crash clips are sensitive; on Android 13+ the system
-    // hides their preview. This does not stop foreground apps reading them.
+    // Fase 5A: los clips de tarjeta / crash son sensibles; en Android 13+ el sistema
+    // esconde su vista previa. Esto no impide k apps en primer plano los lean.
     val clip = ClipData.newPlainText(label, text)
     if (Build.VERSION.SDK_INT >= 33) {
         clip.description.extras = PersistableBundle().apply {
@@ -117,7 +117,7 @@ internal fun Activity.ask(title: String, view: View, positive: String, onOk: () 
         .setPositiveButton(positive) { _, _ -> onOk() }.setNegativeButton("Cancelar", null).showSecure()
 }
 
-/** Keeps content clear of system bars and the keyboard (targetSdk 35 draws edge to edge). */
+/** Deja el contenido lejos de las barras del sistema i del teclado (targetSdk 35 dibuja de borde a borde). */
 @Suppress("DEPRECATION")
 internal fun View.applySystemInsets() {
     setOnApplyWindowInsetsListener { v, insets ->

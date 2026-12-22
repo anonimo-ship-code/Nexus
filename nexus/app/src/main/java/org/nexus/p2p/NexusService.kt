@@ -18,8 +18,8 @@ import org.nexus.p2p.messaging.ChatMessage
 import org.nexus.p2p.messaging.MessengerListener
 
 /**
- * Keeps the listener and relay polling alive while the app is closed, and notifies about new messages.
- * Android requires a persistent notification for this; the user can turn it off in Ajustes.
+ * Mantiene vivos el listener i el polling del relay mientras la app esta cerrada, i avisa de mensajes nuevos.
+ * Android exige una notificacion persistente para esto; el usuario la puede apagar en Ajustes.
  */
 class NexusService : Service(), MessengerListener {
     private val app get() = application as NexusApplication
@@ -64,7 +64,7 @@ class NexusService : Service(), MessengerListener {
             stopSelf()
             return START_NOT_STICKY
         }
-        try { app.applyMeshMode() } catch (_: Exception) { /* Bluetooth problems must not stop messaging */ }
+        try { app.applyMeshMode() } catch (_: Exception) { /* los problemas de Bluetooth no tienen k parar la mensajeria */ }
         return START_STICKY
     }
 
@@ -75,8 +75,8 @@ class NexusService : Service(), MessengerListener {
 
     override fun onMessage(conversationId: String, message: ChatMessage) {
         if (message.outgoing || app.inForeground) return
-        // Phase 5A: generic notification always — no sender, group or content,
-        // and a single notification id instead of one per conversation.
+        // Fase 5A: notificacion generica siempre — sin remitente, grupo ni contenido,
+        // i un solo id de notificacion en vez de uno por conversacion.
         val intent = Intent(this, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_CONVERSATION, conversationId)
         val pending = PendingIntent.getActivity(
             this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT

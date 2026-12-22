@@ -8,15 +8,15 @@ import android.os.SystemClock
 import org.nexus.p2p.security.AppLockPolicy
 
 /**
- * Optional app lock (phase 5B) on top of the device credential
- * (PIN/pattern/password/biometrics, as configured in Android). No new
- * dependency and no Nexus PIN of its own: the system prompt does the work.
+ * Bloqueo opcional de la app (fase 5B) encima de la credencial del dispositivo
+ * (PIN/patron/contraseña/biometria, segun este configurado en Android). Sin ninguna
+ * dependencia nueva i sin PIN propio de Nexus: el prompt del sistema ace el trabajo.
  *
- * The enabled flag lives in SharedPreferences and is not a secret; changing
- * it from the UI requires confirming the device credential first. The
- * unlock/background timestamps are process state only, so a cold start
- * always locks. This does not re-key the Vault: it gates the UI, it is not
- * a substitute for the device lock or for Vault encryption.
+ * El flag de activado vive en SharedPreferences i no es un secreto; cambiarlo
+ * desde la UI exige confirmar antes la credencial del dispositivo. Las marcas de
+ * tiempo de desbloqueo/segundo plano son solo estado del proceso, asi k un arranque en
+ * frio siempre bloquea. Esto no buelve a cifrar el Vault con otra clave: solo pone una puerta en la UI, no
+ * sustituye al bloqueo del dispositivo ni al cifrado del Vault.
  */
 object AppLock {
     private const val PREFS = "nexus"
@@ -35,11 +35,11 @@ object AppLock {
         if (!value) markUnlocked()
     }
 
-    /** True when Android itself has a secure lock (PIN/pattern/password). */
+    /** True cuando Android mismo tiene un bloqueo seguro (PIN/patron/contraseña). */
     fun isDeviceSecure(context: Context): Boolean =
         (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isDeviceSecure == true
 
-    /** System credential prompt, or null when the device has no secure lock. */
+    /** Prompt de credencial del sistema, o null cuando el dispositivo no tiene bloqueo seguro. */
     fun credentialIntent(context: Context, title: String, description: String): Intent? =
         (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)
             ?.createConfirmDeviceCredentialIntent(title, description)
@@ -53,15 +53,15 @@ object AppLock {
         backgroundedAtElapsed = null
     }
 
-    /** Called when the last Nexus activity stops (app went to background). */
+    /** Se llama cuando para la ultima activity de Nexus (la app se fue a segundo plano). */
     fun markBackgrounded() {
         backgroundedAtElapsed = SystemClock.elapsedRealtime()
     }
 
     /**
-     * Shows the lock screen at most once: Main/Chat/Settings resuming in
-     * sequence (or onCreate + onResume of the same screen) must not stack
-     * several lock screens or credential prompts.
+     * Enseña la pantalla de bloqueo como mucho una vez: k Main/Chat/Settings se reanuden en
+     * cadena (o el onCreate + onResume de la misma pantalla) no tiene k apilar
+     * varias pantallas de bloqueo ni prompts de credencial.
      */
     fun showLock(activity: Activity) {
         synchronized(this) {

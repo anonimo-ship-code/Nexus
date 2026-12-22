@@ -49,7 +49,7 @@ class SettingsActivity : Activity() {
         root.addView(button(if (nexus.relayRunning) "Detener mi relé (puerto 9000)" else "Ser relé para otros (puerto 9000)") {
             try { nexus.setRelayEnabled(!nexus.relayRunning); recreate() } catch (e: Exception) { toast("Relé: ${e.message}") }
         })
-        // Phase 5C: what listens, what is stored for others, and how to purge it.
+        // Fase 5C: k escucha, k se guarda para otros, i como purgarlo.
         root.addView(label("Escucha directa en el puerto ${s.listenPort}; segundo plano ${if (nexus.backgroundEnabled) "activado" else "desactivado"}."))
         root.addView(label("Tu relé guarda ${nexus.relayStorageBytes() / 1024} KB de mensajes cifrados de otras personas."))
         root.addView(button("Vaciar lo que mi relé guarda para otros") {
@@ -97,7 +97,7 @@ class SettingsActivity : Activity() {
         if (AppLock.shouldLock(this)) AppLock.showLock(this)
     }
 
-    /** Phase 5B: turning the app lock on or off requires the device credential. */
+    /** Fase 5B: encender o apagar el bloqueo de la app exige la credencial del dispositivo. */
     @Suppress("DEPRECATION")
     private fun toggleAppLock() {
         val target = !AppLock.enabled(this)
@@ -161,7 +161,7 @@ class SettingsActivity : Activity() {
                 try {
                     val result = messenger.createBackup(pw)
                     runOnUiThread {
-                        // Phase 5A: the phrase stays hidden until explicitly revealed.
+                        // Fase 5A: la frase sigue oculta asta k se enseña esplicitamente.
                         val phraseView = label("Frase oculta. Pulsa «Mostrar frase» solo cuando nadie mire.")
                         val phraseBox = column()
                         phraseBox.addView(phraseView)

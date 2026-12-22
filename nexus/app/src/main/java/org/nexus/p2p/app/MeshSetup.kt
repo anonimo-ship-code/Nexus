@@ -12,7 +12,7 @@ import android.content.pm.PackageManager
 import org.nexus.p2p.NexusService
 import org.nexus.p2p.mesh.MeshMode
 
-/** Asks for consent and, if given, configures everything automatically (permissions, Bluetooth, background service, relay role). */
+/** Pide consentimiento i, si se da, lo configura todo automaticamente (permisos, Bluetooth, servicio en segundo plano, rol de relay). */
 internal object MeshSetup {
     const val REQUEST = 42
 
@@ -54,7 +54,7 @@ internal object MeshSetup {
 
     private fun finish(a: Activity) {
         a.nexus.applyMeshMode()
-        NexusService.start(a) // restarts the service so it declares the Bluetooth foreground type
+        NexusService.start(a) // reinicia el servicio para k declare el tipo foreground de Bluetooth
         val adapter = (a.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         if (adapter != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || a.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) && !adapter.isEnabled) {
             try { a.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Exception) { }

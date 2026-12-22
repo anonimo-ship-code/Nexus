@@ -42,7 +42,7 @@ class MainActivity : Activity(), MessengerListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureWindow()
-        // Phase 5B: build nothing sensitive behind the lock screen.
+        // Fase 5B: no construir nada sensible detras de la pantalla de bloqueo.
         if (AppLock.shouldLock(this)) {
             lockDeferred = true
             setContentView(label("Nexus bloqueado", 22f))
@@ -84,7 +84,7 @@ class MainActivity : Activity(), MessengerListener {
             status.text = "No se pudo abrir el almacén cifrado: ${e.message}"
             return
         }
-        messenger = m // buttons work even if the network cannot start
+        messenger = m // los botones funcionan aunque la red no pueda arrancar
         showLastCrash()
         try {
             m.start()
@@ -122,7 +122,7 @@ class MainActivity : Activity(), MessengerListener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         org.nexus.p2p.app.MeshSetup.onPermissionsResult(this, requestCode, grantResults)
-        if (requestCode == 1) askMeshIfNeeded() // ask about the mesh only after the notification prompt is gone
+        if (requestCode == 1) askMeshIfNeeded() // preguntar por la mesh solo despues de k se vaya el prompt de notificaciones
     }
 
     private fun askMeshIfNeeded() {
@@ -154,7 +154,7 @@ class MainActivity : Activity(), MessengerListener {
         for (g in m.pendingGroups()) items += Row("⏳ Invitación: ${g.name} (toca para aceptar o rechazar)", "p:${g.idHex}")
         for (g in m.groups()) items += Row("👥 ${g.name}  (${m.conversation("g:${g.idHex}").size})", "g:${g.idHex}")
         for (c in m.contacts()) {
-            // Phase 5A: no last-message preview in the main list.
+            // Fase 5A: sin vista previa del ultimo mensaje en la lista principal.
             items += Row("${c.alias}${if (c.verified) " ✓" else ""}${if (c.card.isLegacy) " (tarjeta antigua)" else ""}", c.id)
         }
         rows = items
@@ -193,7 +193,7 @@ class MainActivity : Activity(), MessengerListener {
 
     private fun addContact() {
         val m = messenger ?: return
-        // Phase 5A: the clipboard is read only after tapping "Pegar tarjeta".
+        // Fase 5A: el portapapeles solo se lee despues de tocar "Pegar tarjeta".
         val field = input("O pega aquí la tarjeta (nexus2:…)", "", 4)
         val box = column()
         box.addView(field)

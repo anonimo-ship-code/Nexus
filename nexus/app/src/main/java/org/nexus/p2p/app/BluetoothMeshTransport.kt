@@ -35,10 +35,10 @@ import java.util.concurrent.TimeUnit
 import org.nexus.p2p.mesh.MeshNode
 
 /**
- * Bluetooth LE transport for the mesh. Discovery: every NEXUS phone advertises a service UUID plus the PSM of an
- * insecure L2CAP channel (LE connection-oriented channel, Android 10+). Phones that see each other open that channel
- * and run [MeshNode.session] over it. No pairing, no identity at link level: everything that travels is already
- * end-to-end encrypted, and the BLE address rotates on its own.
+ * Transporte Bluetooth LE para la mesh. Descubrimiento: cada movil NEXUS anuncia un UUID de servicio mas el PSM de un
+ * canal L2CAP inseguro (canal LE orientado a conexion, Android 10+). Los moviles k se ven entre ellos abren ese canal
+ * i ejecutan [MeshNode.session] por encima. Sin emparejar, sin identidad a nivel de enlace: todo lo k viaja ya va
+ * cifrado de extremo a extremo, i la direccion BLE rota sola.
  */
 @SuppressLint("MissingPermission")
 class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
@@ -50,7 +50,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
     private var advertiser: BluetoothLeAdvertiser? = null
     private var scanner: BluetoothLeScanner? = null
     private var stateReceiver: BroadcastReceiver? = null
-    // Bounded: nearby peers must not spawn unbounded threads (slots already cap sessions at 2).
+    // Acotado: los peers cercanos no tienen k crear hilos sin limite (los slots ya limitan las sesiones a 2).
     private val pool = java.util.concurrent.ThreadPoolExecutor(
         4, 4, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(8),
@@ -90,7 +90,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         refresh = watchdog.scheduleWithFixedDelay({ refreshAdvertising() }, ADVERTISING_REFRESH_SECONDS, ADVERTISING_REFRESH_SECONDS, TimeUnit.SECONDS)
     }
 
-    /** Some phones silently stop advertising after a connection; restarting it keeps us discoverable. */
+    /** Algunos moviles dejan de anunciar en silencio despues de una conexion; reiniciarlo ace k sigamos siendo descubribles. */
     private fun refreshAdvertising() = synchronized(lock) {
         if (!running) return@synchronized
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return@synchronized
@@ -137,7 +137,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         }
     }
 
-    /** Radios fail transiently (other apps, Bluetooth restarts): try again instead of silently going deaf. */
+    /** Las radios fallan a ratos (otras apps, reinicios de Bluetooth): se buelve a intentar en vez de quedarse sordo en silencio. */
     private fun retryLater(action: () -> Unit) {
         watchdog.schedule({ synchronized(lock) { if (running) try { action() } catch (_: Exception) { } } }, 15, TimeUnit.SECONDS)
     }
@@ -161,11 +161,11 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         if (Build.VERSION.SDK_INT < 29) return
         val now = System.currentTimeMillis()
         val previous = lastSync[device.address]
-        // Phase 5C: per-device jitter so encounters do not retry on an exact period.
+        // Fase 5C: jitter por dispositivo para k los encuentros no reintenten con un periodo exacto.
         if (previous != null && now - previous < RESYNC_MILLIS + (device.address.hashCode() and 0x7fff) % 30_000L) return
         if (!slots.tryAcquire()) return
         lastSync[device.address] = now
-        if (lastSync.size > 256) lastSync.entries.iterator().let { iter -> while (iter.hasNext()) { if (now - iter.next().value > 10 * 60_000L) iter.remove() } } // addresses rotate: do not grow forever
+        if (lastSync.size > 256) lastSync.entries.iterator().let { iter -> while (iter.hasNext()) { if (now - iter.next().value > 10 * 60_000L) iter.remove() } } // las direcciones rotan: k no crezca para siempre
         pool.execute {
             try {
                 val socket = device.createInsecureL2capChannel(psm)
@@ -182,7 +182,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         while (true) {
             val socket = try { srv.accept() } catch (_: IOException) { break }
             if (!slots.tryAcquire()) { try { socket.close() } catch (_: Exception) { }; continue }
-            try { lastSync[socket.remoteDevice.address] = System.currentTimeMillis() } catch (_: Exception) { } // do not sync straight back
+            try { lastSync[socket.remoteDevice.address] = System.currentTimeMillis() } catch (_: Exception) { } // no sincronizar de buelta enseguida
             pool.execute {
                 try { runSession(socket) } finally { slots.release() }
             }
@@ -226,7 +226,7 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         private const val SESSION_TIMEOUT_SECONDS = 30L
         private const val ADVERTISING_REFRESH_SECONDS = 120L
 
-        /** L2CAP LE channels need Android 10 and a BLE radio. */
+        /** Los canales L2CAP LE necesitan Android 10 i una radio BLE. */
         fun supported(context: Context): Boolean =
             Build.VERSION.SDK_INT >= 29 && context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 

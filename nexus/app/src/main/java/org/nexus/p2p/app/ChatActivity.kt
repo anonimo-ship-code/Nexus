@@ -24,7 +24,7 @@ class ChatActivity : Activity(), MessengerListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureWindow()
-        // Phase 5B: also covers entry from the (generic) notification.
+        // Fase 5B: tambien cubre la entrada desde la notificacion (generica).
         if (AppLock.shouldLock(this)) {
             lockDeferred = true
             setContentView(label("Nexus bloqueado", 22f))

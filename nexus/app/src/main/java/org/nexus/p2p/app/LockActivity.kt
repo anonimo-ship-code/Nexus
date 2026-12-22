@@ -5,10 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 
 /**
- * Minimal lock screen (phase 5B): FLAG_SECURE, no content, one button.
- * Cancelling or failing the system credential prompt stays here; Back
- * sends the whole task to the background instead of revealing the screen
- * underneath.
+ * Pantalla de bloqueo minima (fase 5B): FLAG_SECURE, sin contenido, un boton.
+ * Cancelar o fallar el prompt de credencial del sistema te deja aqui; el boton Back
+ * manda toda la task a segundo plano en vez de enseñar la pantalla de
+ * debajo.
  */
 @Suppress("DEPRECATION")
 class LockActivity : Activity() {
@@ -29,16 +29,16 @@ class LockActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // The lock may have been turned off, or the device credential
-        // removed, while this screen was in the background.
+        // Puede k el bloqueo se aya apagado, o k la credencial del dispositivo se
+        // aya quitado, mientras esta pantalla estaba en segundo plano.
         failOpenIfCredentialGone()
     }
 
     /**
-     * If the device credential was removed in Android settings (which
-     * itself requires unlocking the device first), there is nothing left
-     * to confirm against: keeping the lock would be a permanent lockout.
-     * Turn the app lock off and let the user in, saying so.
+     * Si la credencial del dispositivo se quito en los ajustes de Android (k de por si
+     * exige desbloquear antes el dispositivo), ya no queda nada contra lo k
+     * confirmar: mantener el bloqueo seria quedarse fuera para siempre.
+     * Se apaga el bloqueo de la app i se deja entrar al usuario, diciendoselo.
      */
     private fun failOpenIfCredentialGone(): Boolean {
         if (!AppLock.enabled(this)) {

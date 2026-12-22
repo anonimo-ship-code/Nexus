@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 import org.nexus.p2p.messaging.FrameResult
 import org.nexus.p2p.security.Wire
 
-/** "tcp:host:port" (direct peer) or "relay:host:port" (store-and-forward node). */
+/** "tcp:host:port" (nodo directo) o "relay:host:port" (nodo store-and-forward). */
 data class Address(val kind: String, val host: String, val port: Int) {
     override fun toString() = "$kind:$host:$port"
 
@@ -34,15 +34,15 @@ data class Address(val kind: String, val host: String, val port: Int) {
     }
 }
 
-/** Length-prefixed frames. Everything that travels is already end-to-end encrypted. */
+/** Frames con prefijo de longitud. Todo lo que viaja ya va cifrado de extremo a extremo. */
 object Frames {
-    /** Absolute ceiling (relay replies / backup fragments). */
+    /** Techo absoluto (respuestas del relay / fragmentos de copia). */
     const val MAX_BYTES = 20 * 1024 * 1024
 
     /**
-     * Largest legitimate messaging frame: a 64-member group update (each card
-     * carries an ML-KEM-1024 key) or a 16,000-char text, with headroom. Direct
-     * TCP and Messenger.handleFrame refuse anything bigger before parsing.
+     * Frame de mensajeria legitimo mas grande: una actualizacion de grupo de 64 miembros (cada tarjeta
+     * lleva una clave ML-KEM-1024) o un texto de 16,000 caracteres, con margen. El TCP
+     * directo y Messenger.handleFrame rechazan cualkier cosa mas grande antes de parsear.
      */
     const val MAX_MESSAGE_BYTES = 256 * 1024
 
@@ -62,15 +62,15 @@ object Frames {
 }
 
 /**
- * Receives frames from peers. ACK 1 is sent only when the handler reports the
- * frame accepted and persisted (or an already-persisted duplicate); every
- * other outcome gets ACK 0 so the sender keeps the message in its outbox.
+ * Recibe frames de otros nodos. El ACK 1 solo se manda cuando el handler dice que el
+ * frame se a aceptado y guardado (o que es un duplicado ya guardado); cualkier
+ * otro resultado recibe ACK 0 para que el que manda se quede el mensaje en su outbox.
  */
 class TcpListener(private val port: Int, private val handler: (ByteArray) -> FrameResult) {
     private var server: ServerSocket? = null
 
-    // Bounded on purpose: a LAN peer must not be able to spawn unbounded
-    // threads or hold unbounded sockets. Excess connections are refused.
+    // Con tope a proposito: un nodo de la LAN no deve poder crear hilos sin
+    // limite ni quedarse sockets sin limite. Las conexiones que sobran se rechazan.
     private val pool = ThreadPoolExecutor(
         8, 8, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24),
         { r -> Thread(r, "nexus-tcp").apply { isDaemon = true } }
@@ -139,7 +139,7 @@ class TcpListener(private val port: Int, private val handler: (ByteArray) -> Fra
     }
 }
 
-/** What a direct TCP send learned. Accepted is a transport hint, never delivery. */
+/** Lo que a aprendido un envio TCP directo. Aceptado es una pista del transporte, nunca entrega. */
 enum class TcpAck { ACCEPTED, REJECTED, NO_REPLY }
 
 object TcpClient {
@@ -157,17 +157,17 @@ object TcpClient {
     }
 }
 
-/** One page of a FETCH2 reply: blobs with their relay sequences, plus the next cursor. */
+/** Una pagina de una respuesta FETCH2: blobs con sus secuencias del relay, mas el cursor siguiente. */
 class RelayPage(val blobs: List<Pair<Long, ByteArray>>, val nextCursor: Long, val hasMore: Boolean)
 
 /**
- * Client for [org.nexus.p2p.relay.RelayServer], protocol v2.
- * [sign] signs with the local identity key; [owner] is its public key.
+ * Cliente para [org.nexus.p2p.relay.RelayServer], protocolo v2.
+ * [sign] firma con la clave de identidad local; [owner] es su clave publica.
  */
 object RelayClient {
     const val PUT: Byte = 1
-    const val GET: Byte = 2 // deprecated destructive v1 read; server refuses
-    const val FETCH: Byte = 3 // v1 unauthenticated read, unclaimed tags only (backups)
+    const val GET: Byte = 2 // lectura v1 destructiva obsoleta; el servidor la rechaza
+    const val FETCH: Byte = 3 // lectura v1 sin autenticar, solo tags sin reclamar (copias)
     const val CLAIM: Byte = 4
     const val FETCH2: Byte = 5
     const val DELETE2: Byte = 6
@@ -179,14 +179,14 @@ object RelayClient {
         return reply.isNotEmpty() && reply[0].toInt() == 0
     }
 
-    /** Reads without removing (backup fragments on unclaimed tags). */
+    /** Lee sin borrar (fragmentos de copia en tags sin reclamar). */
     fun fetch(a: Address, tag: ByteArray, timeoutMs: Int = 4000): List<ByteArray> {
         val reply = call(a, byteArrayOf(FETCH) + tag, timeoutMs, MAX_REPLY_BYTES) ?: return emptyList()
         if (reply.isEmpty() || reply[0].toInt() != 0) return emptyList()
         return try { Wire.split(reply.copyOfRange(1, reply.size)) } catch (_: Exception) { emptyList() }
     }
 
-    /** Claims [tag] for [owner] until [expiryMillis]. [inbox] tags are verifiable by the relay. */
+    /** Reclama [tag] para [owner] asta [expiryMillis]. Los tags [inbox] los puede verificar el relay. */
     fun claim(
         a: Address, tag: ByteArray, inbox: Boolean, owner: ByteArray, expiryMillis: Long,
         sign: (ByteArray) -> ByteArray, timeoutMs: Int = 4000
@@ -202,7 +202,7 @@ object RelayClient {
         return reply.isNotEmpty() && reply[0].toInt() == 0
     }
 
-    /** Non-destructive paged read of a claimed mailbox. Null on any failure. */
+    /** Lectura paginada que no destruye de un buzon reclamado. Null si falla algo. */
     fun fetch2(
         a: Address, tag: ByteArray, afterSeq: Long, limitBytes: Int, nowMillis: Long,
         sign: (ByteArray) -> ByteArray, timeoutMs: Int = 8000
@@ -230,7 +230,7 @@ object RelayClient {
         }
     }
 
-    /** Deletes exactly [seqs] from a claimed mailbox. Returns how many were deleted, or -1. */
+    /** Borra justo [seqs] de un buzon reclamado. Devuelve cuantos se an borrado, o -1. */
     fun delete2(
         a: Address, tag: ByteArray, seqs: List<Long>, nowMillis: Long,
         sign: (ByteArray) -> ByteArray, timeoutMs: Int = 8000
@@ -251,10 +251,10 @@ object RelayClient {
         return Wire.toInt(reply.copyOfRange(1, 5))
     }
 
-    /** Largest reply we accept for small ops and backup FETCH (one 8 MiB blob + framing). */
+    /** Respuesta mas grande que aceptamos para operaciones pequeñas y FETCH de copia (un blob de 8 MiB + encuadre). */
     const val MAX_REPLY_BYTES = 9 * 1024 * 1024
 
-    /** FETCH2 pages are capped by the server at 4 MiB; allow framing headroom only. */
+    /** Las paginas FETCH2 las capa el servidor a 4 MiB; solo se deja margen para el encuadre. */
     const val MAX_FETCH_REPLY_BYTES = 4 * 1024 * 1024 + 64 * 1024
 
     private fun call(a: Address, request: ByteArray, timeoutMs: Int, maxReply: Int = 64 * 1024): ByteArray? = try {

@@ -5,7 +5,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Guards the manifest: a missing permission or undeclared screen only shows up on the phone otherwise. */
+/** Bijila el manifest: si falta un permiso o ay una pantalla sin declarar, si no solo se be en el movil. */
 class ManifestTest {
     private val manifest: org.w3c.dom.Document by lazy {
         val file = listOf("src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml").map(::File).first { it.exists() }
@@ -47,7 +47,7 @@ class ManifestTest {
         assertTrue("Undeclared activities: ${classes - declared}", declared.containsAll(classes))
     }
 
-    /** Phase 6: no new permission sneaks in without a deliberate review. */
+    /** Fase 6: ningun permiso nuevo se cuela sin rebisarlo a proposito. */
     @Test
     fun permissionsStayWithinAllowlist() {
         val allowed = setOf(
@@ -60,7 +60,7 @@ class ManifestTest {
         assertTrue("Permissions outside allowlist: ${permissions - allowed}", allowed.containsAll(permissions))
     }
 
-    /** Phase 6: only the launcher and the boot receiver are exported. */
+    /** Fase 6: solo el launcher y el boot receiver estan exportados. */
     @Test
     fun onlyLauncherAndBootReceiverAreExported() {
         val exported = mutableSetOf<String>()

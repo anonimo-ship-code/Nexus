@@ -11,15 +11,15 @@ import org.nexus.p2p.security.Hkdf
 import org.nexus.p2p.security.KalynaGcm
 import org.nexus.p2p.security.Wire
 
-/** Supplies the 64-byte master key. On Android it is wrapped by the Keystore (see AndroidKeystoreMasterKey). */
+/** Da la clave maestra de 64 bytes. En Android va envuelta por el Keystore (ver AndroidKeystoreMasterKey). */
 interface MasterKeySource {
     fun load(): ByteArray
 }
 
 /**
- * Encrypted local state: one name -> bytes map, stored as a single Kalyna-512/512-GCM file,
- * rewritten atomically on every change. [file] == null keeps everything in memory (tests).
- * Note: an attacker who can replace the file with an older copy is not detected (no rollback counter yet).
+ * Estado local cifrado: un mapa nombre -> bytes, guardado como un solo archivo Kalyna-512/512-GCM,
+ * reescrito atomicamente en cada cambio. [file] == null lo deja todo en memoria (tests).
+ * Ojo: no se detecta si un atacante cambia el archivo por una copia mas vieja (todabia no ay contador anti-rollback).
  */
 class Vault(private val file: File?, masterKey: ByteArray) {
     private val key = Hkdf.sha512(masterKey, ByteArray(0), Wire.ascii("NEXUS/v1/vault"), KalynaGcm.KEY_BYTES)
@@ -43,11 +43,11 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     @Synchronized fun get(name: String): ByteArray? = data[name]?.copyOf()
 
     /**
-     * Groups several puts/deletes into one commit: without this, every partial
-     * save (session, chat, outbox...) re-encrypts and rewrites the whole file,
-     * which a chatty peer can turn into battery/storage wear. Nested batches
-     * commit once, at the outermost exit; a failure still commits what was
-     * already applied in memory, matching the previous per-put behaviour.
+     * Junta varios puts/deletes en un solo commit: sin esto, cada guardado parcial
+     * (sesion, chat, outbox...) buelve a cifrar i reescribe el archivo entero,
+     * i un peer muy charlatan puede convertir eso en gasto de bateria i desgaste de almacenamiento. Los batches
+     * anidados hacen commit una sola vez, al salir del de mas fuera; si algo falla igual se hace commit de lo
+     * k ya estaba aplicado en memoria, igual k el comportamiento anterior por put.
      */
     @Synchronized fun <T> batch(block: () -> T): T {
         batchDepth++
@@ -75,18 +75,18 @@ class Vault(private val file: File?, masterKey: ByteArray) {
 
     @Synchronized fun names(prefix: String = ""): List<String> = data.keys.filter { it.startsWith(prefix) }
 
-    /** Plain serialisation of selected entries (for backups). The caller must encrypt it. */
+    /** Serializacion en plano de las entradas elegidas (para backups). Quien llama tiene k cifrarla. */
     @Synchronized fun snapshot(excludePrefixes: List<String> = emptyList()): ByteArray =
         serialize(data.filterKeys { name -> excludePrefixes.none { name.startsWith(it) } })
 
-    /** Monotonic commit counter stored inside the authenticated content. */
+    /** Contador de commits monotono guardado dentro del contenido autenticado. */
     @Synchronized fun generation(): Long = data[GEN_KEY]?.let { runCatching { Wire.toLong(it) }.getOrNull() } ?: 0L
 
     /**
-     * Replaces the whole content with [snapshot] (never merges): entries not
-     * in the snapshot disappear, and [dropPrefixes] entries are removed even
-     * if present. The snapshot is fully parsed before anything changes, so a
-     * corrupt snapshot leaves the vault untouched. One commit at the end.
+     * Cambia todo el contenido por [snapshot] (nunca mezcla): las entradas k no esten
+     * en el snapshot desaparecen, i las entradas de [dropPrefixes] se borran aunque
+     * esten. El snapshot se parsea entero antes de tocar nada, asi k un snapshot
+     * corrupto deja el vault como estaba. Un solo commit al final.
      */
     @Synchronized fun replaceAll(snapshot: ByteArray, dropPrefixes: List<String> = emptyList()) {
         val fields = Wire.split(snapshot)
@@ -102,7 +102,7 @@ class Vault(private val file: File?, masterKey: ByteArray) {
         commit()
     }
 
-    /** Backwards-compatible alias: restore now replaces instead of merging. */
+    /** Alias compatible para atras: restore ahora reemplaza en vez de mezclar. */
     @Synchronized fun restore(snapshot: ByteArray) = replaceAll(snapshot)
 
     private fun serialize(map: Map<String, ByteArray>): ByteArray =

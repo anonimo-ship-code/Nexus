@@ -25,7 +25,7 @@ class MeshNodeTest {
         return Phone(node, inbox)
     }
 
-    /** Two phones come within range: run both ends of a session over a real socket. */
+    /** Dos moviles se ponen a tiro: se ejecutan los dos estremos de una sesion sobre un socket de verdad. */
     private fun meet(a: MeshNode, b: MeshNode) {
         ServerSocket(0).use { server ->
             val peer = Thread {
@@ -56,21 +56,21 @@ class MeshNodeTest {
         assertEquals(1, relay.node.carried().first)
         assertTrue(bob.inbox.isEmpty())
 
-        meet(relay.node, bob.node) // later, somewhere else
+        meet(relay.node, bob.node) // despues, en otro sitio
         assertEquals(listOf("hola"), bob.inbox.toList())
     }
 
     @Test
     fun phonesWithoutTheRelayRoleNeverStoreOtherPeoplesMessages() {
         val alice = phone()
-        val carol = phone(tagOther) // endpoint, not interested in tagT
+        val carol = phone(tagOther) // endpoint, no le interesa tagT
         alice.node.publish(tagT, 3600, "privado".toByteArray())
 
         meet(alice.node, carol.node)
         assertEquals(0, carol.node.carried().first)
         assertTrue(carol.inbox.isEmpty())
 
-        // And she cannot pass it on: a second endpoint gets nothing from her.
+        // Y no lo puede pasar a nadie mas: un segundo endpoint no recive nada de ella.
         val bob = phone(tagT)
         meet(carol.node, bob.node)
         assertTrue(bob.inbox.isEmpty())
@@ -95,7 +95,7 @@ class MeshNodeTest {
         var previous = origin.node
         for (r in chain) { meet(previous, r.node); previous = r.node }
         val holders = chain.count { it.node.carried().first == 1 }
-        assertEquals(MeshNode.MAX_HOPS, holders) // relays 1..8 hold it, 9 and 10 never see it
+        assertEquals(MeshNode.MAX_HOPS, holders) // los relays 1..8 lo tienen, el 9 y el 10 nunca lo ben
         assertEquals(0, chain[9].node.carried().first)
     }
 
@@ -123,7 +123,7 @@ class MeshNodeTest {
     fun endToEndMessengersTalkThroughARelayPhoneOverBluetoothMesh() {
         val key = ByteArray(64) { it.toByte() }
         fun messenger(alias: String) = Messenger(Vault(null, key), { listOf("127.0.0.1") }, clock).also {
-            it.updateSettings(alias, 0, emptyList(), emptyList()) // no internet reachability at all
+            it.updateSettings(alias, 0, emptyList(), emptyList()) // no ay acceso a internet para nada
         }
         val alice = messenger("Alice"); val bob = messenger("Bob")
         alice.addContact(bob.myCard().toText()); bob.addContact(alice.myCard().toText())
@@ -138,24 +138,24 @@ class MeshNodeTest {
         alice.flush()
         assertEquals(MessageStatus.IN_RELAY, alice.conversation(bob.myId).single().status)
 
-        meet(aliceMesh, relay.node) // alice walks past the relay phone
-        meet(relay.node, bobMesh)   // the relay phone later walks past bob
+        meet(aliceMesh, relay.node) // alice pasa andando al lado del movil relay
+        meet(relay.node, bobMesh)   // despues el movil relay pasa andando al lado de bob
         assertEquals(listOf("sin internet"), bob.conversation(alice.myId).map { it.text })
 
-        bob.flush()                 // bob's delivery receipt
+        bob.flush()                 // el acuse de recivo de bob
         meet(bobMesh, relay.node)
         meet(relay.node, aliceMesh)
         assertEquals(MessageStatus.DELIVERED, alice.conversation(bob.myId).first { it.id == sent.id }.status)
 
         bob.send(alice.myId, "recibido")
         bob.flush()
-        meet(bobMesh, aliceMesh)    // now they meet directly
+        meet(bobMesh, aliceMesh)    // aora se encuentran directamente
         assertTrue(alice.conversation(bob.myId).any { it.text == "recibido" })
     }
 
     @Test
     fun bigTwoWayExchangesOverTinyBuffersDoNotDeadlock() {
-        // Both phones carry ~600 KB for the other at the same time, far more than the 16 KB link buffers can hold.
+        // Los dos moviles lleban ~600 KB para el otro a la vez, mucho mas de lo k caben en los buffers del enlace de 16 KB.
         val a = phone(tagT, relay = true); val b = phone(tagOther, relay = true)
         val big = ByteArray(100_000) { 1 }
         repeat(6) { a.node.publish(tagOther, 3600, big + it.toByte()) }
@@ -185,27 +185,27 @@ class MeshNodeTest {
         assertEquals(6, b.inbox.size)
     }
 
-    /** A hostile phone that plants a copy of a real message under a wrong tag before the legitimate one arrives. */
+    /** Un movil ostil k mete una copia de un mensaje de verdad con una tag ekibocada antes de k llege el legitimo. */
     @Test
     fun relabelledCopiesCannotBlockTheRealMessage() {
         val message = "mensaje real".toByteArray()
         val relay = phone(relay = true)
         val bob = phone(tagT)
 
-        // The attacker answers the relay's session by hand and offers `message` labelled with tagOther.
+        // El atacante contesta a mano a la sesion del relay y ofrece `message` etiketado con tagOther.
         ServerSocket(0).use { server ->
             val attacker = Thread {
                 server.accept().use { s ->
                     val input = DataInputStream(s.getInputStream().buffered()); val out = DataOutputStream(s.getOutputStream().buffered())
-                    org.nexus.p2p.transport.Frames.read(input)                                    // hello
+                    org.nexus.p2p.transport.Frames.read(input)                                    // el hello
                     val salt = ByteArray(16) { 5 }
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(1, 2, 0) + salt)
-                    org.nexus.p2p.transport.Frames.read(input)                                    // inventory
+                    org.nexus.p2p.transport.Frames.read(input)                                    // el inventory
                     val fakeId = MeshNode.idOf(tagOther, message)
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(2) + MeshPrivacy.tagProof(tagOther, salt) + MeshPrivacy.ephemeralId(fakeId, salt) + org.nexus.p2p.security.Wire.intBytes(3600) + byteArrayOf(0))
-                    val want = org.nexus.p2p.transport.Frames.read(input)!!                      // the relay asks for the fake
+                    val want = org.nexus.p2p.transport.Frames.read(input)!!                      // el relay pide el falso
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(3))
-                    org.nexus.p2p.transport.Frames.read(input)                                    // relay blobs (none)
+                    org.nexus.p2p.transport.Frames.read(input)                                    // los blobs del relay (ninguno)
                     val item = org.nexus.p2p.security.Wire.concat(tagOther, org.nexus.p2p.security.Wire.intBytes(3600), byteArrayOf(0), message)
                     org.nexus.p2p.transport.Frames.write(out, byteArrayOf(4) + org.nexus.p2p.security.Wire.concat(listOf(item)))
                     assertTrue(want.size == 9)
@@ -218,10 +218,10 @@ class MeshNodeTest {
             }
             attacker.join(5000)
         }
-        assertEquals(1, relay.node.carried().first) // the poisoned copy is stored under its fake label...
+        assertEquals(1, relay.node.carried().first) // la copia enbenenada se guarda con su etiketa falsa...
 
         val alice = phone()
-        alice.node.publish(tagT, 3600, message) // ...but the real one has a different id
+        alice.node.publish(tagT, 3600, message) // ...pero el de berdad tiene un id diferente
         meet(alice.node, relay.node)
         meet(relay.node, bob.node)
         assertEquals(listOf("mensaje real"), bob.inbox.toList())

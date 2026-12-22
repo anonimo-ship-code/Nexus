@@ -1,7 +1,7 @@
 package org.nexus.p2p.transport
 
 /**
- * Preference order is applied only among secure, user-authorized links.
+ * El orden de preferencia solo se aplica entre enlaces seguros y autorizados por el usuario.
  */
 enum class TransportKind {
     BLUETOOTH,

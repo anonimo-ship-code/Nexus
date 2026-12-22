@@ -12,7 +12,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Random 64-byte master key stored wrapped by a non-exportable AES key in the Android Keystore. */
+/** Clave maestra aleatoria de 64 bytes guardada envuelta por una clave AES no exportable del Android Keystore. */
 class AndroidKeystoreMasterKey(context: Context) : MasterKeySource {
     private val file = File(context.filesDir, "master.key")
 
@@ -27,7 +27,7 @@ class AndroidKeystoreMasterKey(context: Context) : MasterKeySource {
         val master = ByteArray(64).also(SecureRandom()::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
-        // Atomic durable write: a torn master.key would orphan the vault.
+        // Escritura atomica i durable: un master.key roto a medias dejaria el vault huerfano.
         val temp = File(file.parentFile, file.name + ".tmp")
         FileOutputStream(temp).use { out ->
             out.write(cipher.iv + cipher.doFinal(master)); out.flush(); out.fd.sync()

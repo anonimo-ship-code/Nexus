@@ -26,7 +26,7 @@ class MeshRobustnessTest {
         return Phone(MeshNode({ listOf(interest) }, { inbox += it; true }, clock, maxBlobs).also { it.relaying = relay }, inbox)
     }
 
-    /** Like a Bluetooth link: tiny buffers, so a writer blocks until the other side reads. Returns true if both ends finished. */
+    /** Como un enlace Bluetooth: buffers enanos, asi k el k escribe se blokea asta k el otro lado lee. Devuelbe true si los dos estremos acabaron. */
     private fun meetOverSlowLink(a: MeshNode, b: MeshNode, timeoutMs: Long = 15_000): Boolean {
         val server = ServerSocket().apply { receiveBufferSize = 4096; bind(InetSocketAddress("127.0.0.1", 0)) }
         val doneB = AtomicBoolean(false)
@@ -57,7 +57,7 @@ class MeshRobustnessTest {
         client.start()
         client.join(timeoutMs); peer.join(1000)
         val finished = doneA.get() && doneB.get()
-        sockets.forEach { try { it.close() } catch (_: Exception) { } } // what the Bluetooth watchdog does
+        sockets.forEach { try { it.close() } catch (_: Exception) { } } // lo k ace el watchdog de Bluetooth
         server.close()
         return finished
     }
@@ -130,6 +130,6 @@ class MeshRobustnessTest {
         relay.node.relaying = false
         relay.node.clearRelayed()
         assertEquals(0 to 0L, relay.node.carried())
-        assertFalse(relay.node.publish(ByteArray(3), 10, ByteArray(1))) // bad tag size is refused
+        assertFalse(relay.node.publish(ByteArray(3), 10, ByteArray(1))) // si el tamaño de la tag esta mal, se rechaza
     }
 }

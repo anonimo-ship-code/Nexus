@@ -16,22 +16,22 @@ import org.nexus.p2p.security.Wire
 class OpenedMessage(val messageId: ByteArray, val counter: Long, val plaintext: ByteArray)
 
 /**
- * One established session: two symmetric ratchets (send / receive), one single-use Kalyna-512 key
- * per message, authenticated headers and bounded out-of-order tolerance.
+ * Una sesion ya establecida: dos ratchets simetricos (enviar / recibir), una clave Kalyna-512 de un solo uso
+ * por mensaje, cabeceras autenticadas y una tolerancia con tope a que lleguen desordenados.
  *
- * Phase 4B adds an epoch ratchet for post-compromise security: either side may
- * offer fresh ephemeral ML-KEM-1024 + X25519 keys inside the encrypted session
- * (REKEY_OFFER), the peer answers with an encapsulation and its own ephemeral
- * (REKEY_ACCEPT), and both derive a new root and fresh chains. The new chains
- * only take over after a confirmation packet sealed under them authenticates
- * (REKEY_CONFIRM/ACK), so asynchronous delivery, relay queues and packets
- * already in flight keep working: the previous receive chain is retained for
- * one epoch and every packet is tried against pending, current and previous
- * receive state, committing only the state that authenticates.
+ * La fase 4B añade un ratchet de epoch para la seguridad post-compromiso: cualkier lado puede
+ * ofrecer claves efimeras ML-KEM-1024 + X25519 nuevas dentro de la sesion cifrada
+ * (REKEY_OFFER), el otro contesta con una encapsulacion y su propio efimero
+ * (REKEY_ACCEPT), y los dos derivan una raiz nueva y cadenas nuevas. Las cadenas nuevas
+ * solo mandan despues de que un paquete de confirmacion sellado con ellas se autentique
+ * (REKEY_CONFIRM/ACK), asi la entrega asincrona, las colas del relay y los paquetes que ya
+ * estan en vuelo siguen funcionando: la cadena de recepcion anterior se guarda durante
+ * una epoch y cada paquete se prueba contra el estado de recepcion pendiente, actual y anterior,
+ * y solo se confirma el estado que se autentica.
  *
- * Wire format: header(51) | nonce(64) | Kalyna-512/512-GCM(ciphertext || tag).
+ * Formato en el cable: header(51) | nonce(64) | Kalyna-512/512-GCM(ciphertext || tag).
  * header = "NX" | version | sessionId(16) | messageId(16) | counter(8) | expiresAtMillis(8),
- * authenticated as AAD (zero-padded to one 512-bit block).
+ * autenticado como AAD (rellenado con ceros asta un bloque de 512 bits).
  */
 class Session internal constructor(
     val sessionId: ByteArray,
@@ -82,10 +82,10 @@ class Session internal constructor(
     fun needsRekey(): Boolean =
         clock() - createdAtMillis > policy.mandatorySessionRekeyDays * DAY_MILLIS
 
-    /** Relay mailbox tag for packets addressed to the peer (current day bucket). */
+    /** Tag del buzon del relay para paquetes que van al otro (cubo del dia actual). */
     fun tagToPeer(timeMillis: Long = clock()): ByteArray = tag(if (initiator) "r" else "i", timeMillis)
 
-    /** Relay mailbox tags to poll for packets addressed to us (current and previous day bucket). */
+    /** Tags del buzon del relay a consultar para paquetes que vienen a nosotros (cubo de hoy y de ayer). */
     fun tagsToMe(timeMillis: Long = clock()): List<ByteArray> {
         val label = if (initiator) "i" else "r"
         return listOf(tag(label, timeMillis), tag(label, timeMillis - DAY_MILLIS))
@@ -95,9 +95,9 @@ class Session internal constructor(
         mailboxSecret, ByteArray(0), Wire.ascii("NEXUS/v1/mailbox/$label/${timeMillis / DAY_MILLIS}"), 16
     )
 
-    // ---------------------------------------------------------- epoch ratchet
+    // ---------------------------------------------------------- ratchet de epoch
 
-    /** True when a fresh epoch is due (age or volume) and none is pending. */
+    /** True cuando toca una epoch nueva (por edad o volumen) y no hay ninguna pendiente. */
     @Synchronized
     fun rekeyDue(force: Boolean = false): Boolean {
         prunePending()
@@ -107,10 +107,10 @@ class Session internal constructor(
     }
 
     /**
-     * Starts an epoch change: returns the offer payload to seal and send, or
-     * null if one is already pending or not due. The private halves stay in
-     * this session (persisted in the Vault via [export]) until the accept
-     * arrives or the pending epoch expires.
+     * Empieza un cambio de epoch: devuelve el payload de la oferta para sellarlo y mandarlo, o
+     * null si ya hay una pendiente o no toca. Las mitades privadas se quedan en
+     * esta sesion (guardadas en el Vault con [export]) asta que llegue el accept
+     * o la epoch pendiente caduque.
      */
     @Synchronized
     fun makeRekeyOffer(force: Boolean = false): ByteArray? {
@@ -125,10 +125,10 @@ class Session internal constructor(
     }
 
     /**
-     * Handles a peer offer: returns the accept payload to seal under the
-     * current chain, a re-sent accept for a duplicate offer, or null to ignore
-     * (stale epoch, malformed, small-order key). State only advances to
-     * pending; the current chains keep working until confirmation.
+     * Trata una oferta del otro: devuelve el payload de accept para sellarlo con la
+     * cadena actual, un accept reenviado si la oferta es duplicada, o null para ignorarla
+     * (epoch vieja, mal formada, clave de orden pequeño). El estado solo avanza a
+     * pendiente; las cadenas actuales siguen funcionando asta la confirmacion.
      */
     @Synchronized
     fun handleRekeyOffer(payload: ByteArray): ByteArray? {
@@ -142,8 +142,8 @@ class Session internal constructor(
         pending?.let { current ->
             if (!current.offerer && current.epoch == offerEpoch) return lastAcceptPayload
             if (current.offerer) {
-                // Simultaneous offers: the session initiator keeps the offerer
-                // role, the other side abandons its offer and accepts.
+                // Ofertas a la vez: el iniciador de la sesion se queda el papel de
+                // ofertante, el otro lado abandona su oferta y acepta.
                 if (initiator) return null
                 current.wipe(); pending = null
             } else return null
@@ -173,10 +173,10 @@ class Session internal constructor(
     }
 
     /**
-     * Handles the peer accept for our offer: derives the pending epoch and
-     * returns the confirmation payload, which must be sealed with
-     * [sealPending]. Null if malformed, stale or unauthenticatable; the
-     * pending offer is kept so a genuine accept can still arrive.
+     * Trata el accept del otro para nuestra oferta: deriva la epoch pendiente y
+     * devuelve el payload de confirmacion, que se tiene que sellar con
+     * [sealPending]. Null si esta mal formado, es viejo o no se puede autenticar; la
+     * oferta pendiente se guarda para que un accept de verdad todabia pueda llegar.
      */
     @Synchronized
     fun handleRekeyAccept(payload: ByteArray): ByteArray? {
@@ -185,11 +185,11 @@ class Session internal constructor(
             catch (_: Exception) { return null }
         if (f.size != 3 || f[0].size != 8 || f[1].size != KEM_BYTES || f[2].size != 32) return null
         if (Wire.toLong(f[0]) != current.epoch) return null
-        if (current.newRoot != null) return null // duplicate accept; confirm already sent
+        if (current.newRoot != null) return null // accept duplicado; la confirmacion ya se mando
         val kemPrivate = current.kemPrivate ?: return null
         val xPrivate = current.xPrivate ?: return null
-        // Transcript binds session, epoch, the stored offer hash and the
-        // accept fields; the accepter computes the same hash from the offer.
+        // La transcripcion ata la sesion, la epoch, el hash de la oferta guardada y los
+        // campos del accept; el que acepta calcula el mismo hash desde la oferta.
         val dh = ByteArray(32)
         val kemSecret = try {
             X25519PrivateKeyParameters(xPrivate, 0)
@@ -212,7 +212,7 @@ class Session internal constructor(
         return confirmPayload(current.epoch, CONFIRM_ROLE, newRoot, transcript)
     }
 
-    /** Verifies a confirmation/ack MAC against the (possibly just switched) root. */
+    /** Verifica un MAC de confirmacion/ack contra la raiz (que igual se acaba de cambiar). */
     @Synchronized
     fun verifyRekeyConfirm(payload: ByteArray): ByteArray? {
         val f = try { Wire.split(payload, maxFields = 3, maxFieldBytes = 64) }
@@ -225,7 +225,7 @@ class Session internal constructor(
         val expected = confirmMac(root, transcript, role)
         if (!MessageDigest.isEqual(expected, f[2])) return null
         return if (role == CONFIRM_ROLE) {
-            // Peer proved the new root; acknowledge under the new chain.
+            // El otro a demostrado la raiz nueva; se confirma con la cadena nueva.
             confirmPayload(epoch, ACK_ROLE, root, transcript)
         } else {
             confirmTranscript = null
@@ -289,7 +289,7 @@ class Session internal constructor(
         lastAcceptEpoch = -1; lastAcceptPayload = null
     }
 
-    // ------------------------------------------------------------ persistence
+    // ------------------------------------------------------------ persistencia
 
     @Synchronized
     fun export(): ByteArray {
@@ -330,7 +330,7 @@ class Session internal constructor(
     fun seal(plaintext: ByteArray, ttlMillis: Long = DEFAULT_TTL_MILLIS): ByteArray =
         sealWith(send, plaintext, ttlMillis, countEpoch = true)
 
-    /** Seals the confirmation under the pending epoch send chain. */
+    /** Sella la confirmacion con la cadena de envio de la epoch pendiente. */
     @Synchronized
     fun sealPending(plaintext: ByteArray, ttlMillis: Long = DEFAULT_TTL_MILLIS): ByteArray {
         val state = pending?.newSend ?: throw SessionFailure(SessionFailureReason.MALFORMED)
@@ -377,12 +377,12 @@ class Session internal constructor(
         val expiresAt = buffer.getLong(3 + 2 * ID_BYTES + 8)
         if (counter < 0) fail(SessionFailureReason.MALFORMED)
         val now = clock()
-        // Sessions expire on open too, not only on seal: a packet for a
-        // long-dead session must not resurrect it.
+        // Las sesiones caducan tambien al abrir, no solo al sellar: un paquete para una
+        // sesion muerta hace mucho no la deve resucitar.
         if (now - createdAtMillis > MAX_SESSION_AGE_MILLIS) fail(SessionFailureReason.SESSION_EXPIRED)
         if (now > expiresAt) fail(SessionFailureReason.MESSAGE_EXPIRED)
-        // Sender-chosen expiry is bounded: no packet may claim a TTL beyond
-        // the protocol maximum, however it was sealed.
+        // La caducidad que elige el que manda tiene tope: ningun paquete puede decir un TTL mas alla
+        // del maximo del protocolo, este sellado como este.
         if (expiresAt - now > DEFAULT_TTL_MILLIS + MAX_FUTURE_MILLIS) fail(SessionFailureReason.MALFORMED)
 
         val nonce = wire.copyOfRange(HEADER_BYTES, HEADER_BYTES + KalynaGcm.NONCE_BYTES)
@@ -390,9 +390,9 @@ class Session internal constructor(
         val packet = KalynaGcm.Packet(nonce, body)
         val aad = padAad(header)
 
-        // Try pending (confirmation / first new-epoch packet), then current,
-        // then previous epoch for packets already in flight at the switch.
-        // Only the state that authenticates commits.
+        // Probar pendiente (confirmacion / primer paquete de la epoch nueva), luego actual,
+        // luego la epoch anterior para paquetes que ya estaban en vuelo al cambiar.
+        // Solo se confirma el estado que se autentica.
         val candidates = ArrayList<Pair<RecvState, Boolean>>()
         pending?.newRecv?.let { candidates += it to true }
         candidates += recv to false
@@ -411,14 +411,14 @@ class Session internal constructor(
     }
 
     private fun openWith(state: RecvState, counter: Long, aad: ByteArray, packet: KalynaGcm.Packet): ByteArray {
-        // Older counter -> must be a stored skipped key, otherwise it is a replay.
+        // Contador mas viejo -> tiene que ser una clave saltada guardada, si no es un replay.
         if (counter < state.next) {
             val stored = state.skipped[counter] ?: fail(SessionFailureReason.REPLAY)
             val plaintext = decrypt(stored, aad, packet)
             state.skipped.remove(counter)?.fill(0)
             return plaintext
         }
-        // Current or future counter -> derive on a copy, commit only after authentication.
+        // Contador actual o futuro -> derivar en una copia, confirmar solo despues de autenticar.
         if (counter - state.next > MAX_SKIP) fail(SessionFailureReason.TOO_FAR_AHEAD)
         var chain = state.key.copyOf()
         val newSkipped = ArrayList<Pair<Long, ByteArray>>()
@@ -451,7 +451,7 @@ class Session internal constructor(
         }
     }
 
-    /** Wipes all key material. The session is unusable afterwards. */
+    /** Borra todo el material de claves. Despues la sesion ya no se puede usar. */
     @Synchronized
     fun close() {
         send.key.fill(0)
@@ -486,8 +486,8 @@ class Session internal constructor(
             if (createdAt <= 0 || sendCounter < 0 || receiveNext < 0) {
                 throw SessionFailure(SessionFailureReason.MALFORMED)
             }
-            // 9-field exports are phase 4A sessions: migrate with a legacy
-            // root both sides derive identically, epoch 0, ratchet from there.
+            // Las exportaciones de 9 campos son sesiones de la fase 4A: se migran con una raiz
+            // vieja que los dos lados derivan igual, epoch 0, y el ratchet desde ay.
             val rootKey = if (f.size == 17) {
                 if (f[9].size != 8 || f[10].size != 64 || f[11].size != 8 || f[12].size != 8) {
                     throw SessionFailure(SessionFailureReason.MALFORMED)
@@ -572,10 +572,10 @@ class Session internal constructor(
         private fun legacyRoot(sessionId: ByteArray, mailboxSecret: ByteArray): ByteArray =
             Hkdf.sha512(mailboxSecret, sessionId, Wire.ascii("NEXUS/v3/legacy-root"), 64)
 
-        /** Message id of a sealed wire packet (authenticated header field). */
+        /** Id del mensaje de un paquete sellado en el cable (campo de cabecera autenticado). */
         fun messageIdOf(wire: ByteArray): ByteArray = wire.copyOfRange(3 + ID_BYTES, 3 + 2 * ID_BYTES)
 
-        /** Session id carried by a sealed wire packet, or null if too short. */
+        /** Id de sesion que lleva un paquete sellado en el cable, o null si es demasiado corto. */
         fun sessionIdOf(wire: ByteArray): ByteArray? =
             if (wire.size < 3 + ID_BYTES) null else wire.copyOfRange(3, 3 + ID_BYTES)
 
@@ -584,9 +584,9 @@ class Session internal constructor(
         const val HEADER_BYTES = 3 + 2 * ID_BYTES + 16
         const val MAX_SKIP = 64
         const val DEFAULT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
-        /** Hard session lifetime for opening packets (sealing stops at the rekey policy). */
+        /** Vida maxima dura de la sesion para abrir paquetes (el sellado para en la politica de rekey). */
         const val MAX_SESSION_AGE_MILLIS = 14L * 24 * 60 * 60 * 1000
-        /** Epoch ratchet cadence: whichever comes first. */
+        /** Ritmo del ratchet de epoch: lo que llegue primero. */
         const val REKEY_AFTER_MESSAGES = 100L
         const val REKEY_AFTER_MILLIS = 24L * 60 * 60 * 1000
         const val PENDING_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000

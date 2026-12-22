@@ -36,7 +36,7 @@ class CardQrTest {
             generation = 1, sign = identity::sign
         )
         val text = card.toQrText()
-        // QR version 40, error correction L holds 4296 alphanumeric characters.
+        // La version 40 del QR, con correccion de errores L, coje 4296 caracteres alfanumericos.
         assertTrue("QR text too long: ${text.length}", text.length <= 4296)
         println("QR text length: ${text.length}")
         assertTrue(text.all { it.isUpperCase() || it.isDigit() || it in " $%*+-./:" })
@@ -45,6 +45,6 @@ class CardQrTest {
         assertEquals(card.contactId, back.contactId)
         assertEquals(card.addresses, back.addresses)
         assertEquals("Alice", back.alias)
-        assertEquals(card.contactId, ContactCard.fromAnyText(card.toText()).contactId) // pasted form still works
+        assertEquals(card.contactId, ContactCard.fromAnyText(card.toText()).contactId) // la forma pegada sige funcionando
     }
 }

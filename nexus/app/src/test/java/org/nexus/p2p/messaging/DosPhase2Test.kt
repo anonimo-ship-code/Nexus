@@ -31,7 +31,7 @@ class DosPhase2Test {
         return m
     }
 
-    /** A signed card for a raw identity, plus that identity to craft frames with. */
+    /** Una tarjeta firmada para una identidad en crudo, mas esa identidad para fabricar frames con ella. */
     private fun peer(alias: String): Pair<LocalIdentity, ContactCard> {
         val identity = LocalIdentity.generate()
         val card = ContactCard.issue(
@@ -41,7 +41,7 @@ class DosPhase2Test {
         return identity to card
     }
 
-    /** INIT frame from [identity] sealing [payload] for [bob]'s current prekeys. */
+    /** Frame INIT de [identity] k sella [payload] para las prekeys actuales de [bob]. */
     private fun initFrame(identity: LocalIdentity, bob: Messenger, payload: ByteArray): ByteArray {
         val (initiation, session) = HybridHandshake.initiate(identity, bob.myCard().bundle, MessagePolicy(), clock)
         return byteArrayOf(1) + Wire.concat(initiation.toBytes(), session.seal(payload))
@@ -52,7 +52,7 @@ class DosPhase2Test {
         val bob = messenger("Bob")
         val huge = ByteArray(Frames.MAX_MESSAGE_BYTES + 1) { 2 }
         assertEquals(FrameResult.RejectedInvalid, bob.handleFrame(huge))
-        // Declared length alone must not allocate: header says 20 MB, stream ends.
+        // Solo con la lonjitud declarada no se tiene k reservar memoria: la cabecera dice 20 MB y el stream se acaba.
         val header = DataInputStream(ByteArrayInputStream(Wire.intBytes(20 * 1024 * 1024)))
         try {
             Frames.read(header, Frames.MAX_MESSAGE_BYTES)
@@ -68,7 +68,7 @@ class DosPhase2Test {
         val frame = initFrame(aliceIdentity, bob, byteArrayOf(1) + Wire.utf8("x".repeat(16_001)))
         assertEquals(FrameResult.RejectedInvalid, bob.handleFrame(frame))
         assertTrue(bob.conversation(aliceCard.contactId).isEmpty())
-        // The session was never persisted: the same frame is invalid again, not a duplicate.
+        // La sesion nunca se guardo: el mismo frame buelve a ser invalido, no es un duplicado.
         assertEquals(FrameResult.RejectedInvalid, bob.handleFrame(frame))
     }
 
@@ -91,8 +91,8 @@ class DosPhase2Test {
         val bob = messenger("Bob")
         val (aliceIdentity, aliceCard) = peer("Alice")
         bob.addContact(aliceCard.toText())
-        // Admin is Carol, sender is Alice: must be refused before member cards
-        // (here deliberately forged) are verified or turned into contacts.
+        // El admin es Carol y el k manda es Alice: ay k rechazarlo antes de k las tarjetas de los miembros
+        // (aki falsificadas a proposito) se berifiquen o se combiertan en contactos.
         val carol = LocalIdentity.generate()
         val (_, malloryCard) = peer("Mallory")
         val forged = ContactCard("Mallory", malloryCard.bundle, listOf("relay:evil.example.org:9000"))
@@ -152,7 +152,7 @@ class DosPhase2Test {
             val address = Address("relay", "127.0.0.1", relay.boundPort)
             assertTrue(RelayClient.put(address, ByteArray(16) { 1 }, 3600, byteArrayOf(1)))
             assertTrue(RelayClient.put(address, ByteArray(16) { 2 }, 3600, byteArrayOf(1)))
-            // A third distinct tag exceeds the tag cap; existing tags still work.
+            // Una tercera tag distinta supera el limite de tags; las tags k ya ay sigen funcionando.
             assertEquals(false, RelayClient.put(address, ByteArray(16) { 3 }, 3600, byteArrayOf(1)))
             assertTrue(RelayClient.put(address, ByteArray(16) { 1 }, 3600, byteArrayOf(2)))
         } finally {

@@ -83,6 +83,61 @@ class SettingsActivity : Activity() {
         root.addView(button("Rotar claves de sesión") {
             messenger.rotatePrekeys(); toast("Claves nuevas creadas. Comparte tu tarjeta actualizada.")
         })
+        // Fase 7F: copia distribuida. Textos en español normal; el
+        // consentimiento de guardar partes de otros nace apagado.
+        root.addView(label("Copia distribuida", 18f))
+        val ajustesCopias = messenger.ajustesCopias()
+        val estadoCopias = messenger.estadoCopias()
+        root.addView(label(estadoCopias.texto()))
+        root.addView(button(
+            if (ajustesCopias.guardarPartes) {
+                "Guardar partes de copias de otros: ACTIVADO (tocar para desactivar y borrar)"
+            } else {
+                "Guardar partes de copias de otros: DESACTIVADO (tocar para activar)"
+            }
+        ) { toggleGuardarPartes() })
+        root.addView(button(
+            "Espacio para partes de otros: ${ajustesCopias.cuotaBytes / (1024 * 1024)} MiB (tocar para cambiar)"
+        ) { chooseCuotaCopias() })
+        root.addView(button(
+            if (ajustesCopias.soloWifiOCargando) {
+                "Transferencias de copias: solo Wi-Fi o cargando (tocar para permitir datos móviles)"
+            } else {
+                "Transferencias de copias: también con datos móviles (tocar para limitar a Wi-Fi o cargando)"
+            }
+        ) {
+            val a = messenger.ajustesCopias()
+            Thread {
+                messenger.configurarCopias(a.guardarPartes, a.cuotaBytes, !a.soloWifiOCargando)
+                runOnUiThread { recreate() }
+            }.start()
+        })
+        if (estadoCopias.partesGuardadas > 0) {
+            root.addView(button("Dejar de guardar y borrar todo lo de otros") {
+                AlertDialog.Builder(this)
+                    .setTitle("Borrar partes de otros")
+                    .setMessage(
+                        "Se avisará a la red de que dejas esas partes para que se reparen " +
+                            "en otros móviles, y se borrarán de este. ¿Seguro?"
+                    )
+                    .setPositiveButton("Borrar todo") { _, _ ->
+                        Thread {
+                            val borradas = messenger.borrarPartesGuardadas()
+                            runOnUiThread {
+                                toast("Borradas $borradas partes de otros")
+                                recreate()
+                            }
+                        }.start()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .showSecure()
+            })
+        }
+        if (messenger.tieneCopiaDistribuidaPendiente()) {
+            root.addView(button("Completar la colocación de mi copia distribuida") {
+                completarCopia()
+            })
+        }
         root.addView(button("Crear copia de seguridad") { backup() })
         root.addView(button("Restaurar copia de seguridad") { restore() })
         setContentView(ScrollView(this).apply { addView(root); applySystemInsets() })
@@ -149,7 +204,117 @@ class SettingsActivity : Activity() {
 
     private fun lines(text: String) = text.split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
 
+    /** Fase 7F: encender guardar partes de otros pide consentimiento claro. */
+    private fun toggleGuardarPartes() {
+        val a = messenger.ajustesCopias()
+        if (a.guardarPartes) {
+            AlertDialog.Builder(this)
+                .setTitle("Dejar de guardar partes de otros")
+                .setMessage(
+                    "Se avisará a la red de que dejas las partes que guardas para que " +
+                        "se reparen en otros móviles, y se borrarán de este."
+                )
+                .setPositiveButton("Desactivar y borrar") { _, _ ->
+                    Thread {
+                        messenger.configurarCopias(false, a.cuotaBytes, a.soloWifiOCargando)
+                        runOnUiThread { toast("Ya no guardas partes de otros"); recreate() }
+                    }.start()
+                }
+                .setNegativeButton("Cancelar", null)
+                .showSecure()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Guardar partes de copias de otros")
+            .setMessage(
+                "Tu móvil guardará trozos cifrados de copias de seguridad de otra gente. " +
+                    "Nadie puede leerlos ni saber de quién son, ni tú. " +
+                    "Ocuparán hasta ${a.cuotaBytes / (1024 * 1024)} MiB y consumirán algo " +
+                    "de batería y datos al recibirlos y al responder retos. " +
+                    "Puedes desactivarlo cuando quieras y se borrará todo."
+            )
+            .setPositiveButton("Acepto, guardar") { _, _ ->
+                Thread {
+                    messenger.configurarCopias(true, a.cuotaBytes, a.soloWifiOCargando)
+                    runOnUiThread { toast("Guardando partes de otros"); recreate() }
+                }.start()
+            }
+            .setNegativeButton("Ahora no", null)
+            .showSecure()
+    }
+
+    private fun chooseCuotaCopias() {
+        val opcionesMiB = longArrayOf(32, 64, 128, 256, 512, 1024)
+        val nombres = opcionesMiB.map { "$it MiB" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Espacio para partes de otros")
+            .setItems(nombres) { _, i ->
+                val a = messenger.ajustesCopias()
+                Thread {
+                    messenger.configurarCopias(
+                        a.guardarPartes, opcionesMiB[i] * 1024 * 1024, a.soloWifiOCargando
+                    )
+                    runOnUiThread { recreate() }
+                }.start()
+            }
+            .setNegativeButton("Cancelar", null).showSecure()
+    }
+
+    private fun completarCopia() {
+        val box = column()
+        val phrase = passwordInput("Frase de recuperación")
+        val password = passwordInput("Contraseña")
+        box.addView(phrase); box.addView(passwordToggle(phrase))
+        box.addView(password); box.addView(passwordToggle(password))
+        ask("Completar colocación de mi copia", box, "Completar") {
+            toast("Buscando guardianes…")
+            Thread {
+                try {
+                    val estado = messenger.completarCopiaDistribuida(
+                        phrase.text.toString(), password.text.toString()
+                    )
+                    runOnUiThread {
+                        toast(
+                            "Copia distribuida: ${estado.colocadas} de ${estado.objetivo} " +
+                                "colocaciones (${estado.estado.name.lowercase()})"
+                        )
+                        recreate()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { toast("No se pudo completar: ${e.message}") }
+                }
+            }.start()
+        }
+    }
+
     private fun backup() {
+        // Primera copia distribuida: ofrecer guardar partes de otros una vez.
+        val a = messenger.ajustesCopias()
+        if (!a.ofrecido && !a.guardarPartes) {
+            AlertDialog.Builder(this)
+                .setTitle("Guardar partes de copias de otros")
+                .setMessage(
+                    "Tu copia también se repartirá entre móviles de voluntarios. " +
+                        "¿Quieres guardar tú también trozos cifrados de copias de otra gente? " +
+                        "Nadie puede leerlos ni saber de quién son. Ocuparían hasta " +
+                        "${a.cuotaBytes / (1024 * 1024)} MiB. Puedes cambiarlo en Ajustes."
+                )
+                .setPositiveButton("Sí, guardar también") { _, _ ->
+                    Thread {
+                        messenger.configurarCopias(true, a.cuotaBytes, a.soloWifiOCargando)
+                        runOnUiThread { pedirPasswordCopia() }
+                    }.start()
+                }
+                .setNegativeButton("Ahora no") { _, _ ->
+                    messenger.marcarOfertaCopias()
+                    pedirPasswordCopia()
+                }
+                .showSecure()
+            return
+        }
+        pedirPasswordCopia()
+    }
+
+    private fun pedirPasswordCopia() {
         val password = passwordInput("Contraseña de la copia")
         val box = column()
         box.addView(password); box.addView(passwordToggle(password))
@@ -165,7 +330,12 @@ class SettingsActivity : Activity() {
                         val phraseView = label("Frase oculta. Pulsa «Mostrar frase» solo cuando nadie mire.")
                         val phraseBox = column()
                         phraseBox.addView(phraseView)
-                        phraseBox.addView(label("Guárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos guardados: ${result.stored} de ${result.fragments} (hacen falta 3)."))
+                        val textoDistribuida = when (result.estadoDistribuida.name) {
+                            "COMPLETA" -> "Copia distribuida completa: ${result.colocadasDistribuidas} de ${result.objetivoDistribuido} colocaciones."
+                            "PARCIAL" -> "Copia distribuida reconstruible, faltan réplicas: ${result.colocadasDistribuidas} de ${result.objetivoDistribuido} colocaciones."
+                            else -> "Copia distribuida pendiente de colocación: ${result.colocadasDistribuidas} de ${result.objetivoDistribuido} colocaciones. Todavía no la des por creada; se completará cuando haya voluntarios y Wi-Fi o carga."
+                        }
+                        phraseBox.addView(label("Guárdala fuera del móvil: sin ella y sin la contraseña no hay recuperación. Fragmentos en relés: ${result.stored} de ${result.fragments} (hacen falta 3). $textoDistribuida"))
                         phraseBox.addView(button("Mostrar frase") { phraseView.text = result.phrase })
                         AlertDialog.Builder(this).setTitle("Frase de recuperación").setView(phraseBox)
                             .setPositiveButton("La he guardado", null).showSecure()
@@ -187,8 +357,17 @@ class SettingsActivity : Activity() {
             toast("Buscando fragmentos…")
             Thread {
                 try {
-                    messenger.restoreBackup(phrase.text.toString(), password.text.toString(), lines(relays.text.toString()))
-                    runOnUiThread { toast("Copia restaurada"); finish() }
+                    val fuente = messenger.restoreBackup(phrase.text.toString(), password.text.toString(), lines(relays.text.toString()))
+                    runOnUiThread {
+                        toast(
+                            if (fuente.name == "DISTRIBUIDA") {
+                                "Copia restaurada desde la red distribuida"
+                            } else {
+                                "Copia restaurada desde los relés"
+                            }
+                        )
+                        finish()
+                    }
                 } catch (e: Exception) { runOnUiThread { toast("No se pudo restaurar: ${e.message}") } }
             }.start()
         }

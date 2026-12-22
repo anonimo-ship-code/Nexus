@@ -346,7 +346,8 @@ class GuardianCopias(
     private val reloj: () -> Long = System::currentTimeMillis,
     private val powBits: Int = EntradasTabla.POW_BITS,
     @Volatile var aceptando: Boolean = false,
-    atendedorPeticiones: AtendedorPeticiones? = null
+    atendedorPeticiones: AtendedorPeticiones? = null,
+    atendedorRetos: AtendedorRetosYReparacion? = null
 ) {
     val numeroUsuario: ByteArray = DistributedBackup.userNumber(identidad.signingPublicKey)
 
@@ -354,6 +355,14 @@ class GuardianCopias(
     // restauracion, i las atiende este con el mismo almacen i la misma tabla.
     private val atendedor: AtendedorPeticiones =
         atendedorPeticiones ?: AtendedorPeticiones(almacen, tabla, reloj)
+
+    // Fase 7E: retos de almacenamiento i ofertas de reparacion, con el mismo
+    // almacen i la misma tabla. Guardar una parte reparada exige el mismo
+    // consentimiento k una colocacion normal.
+    private val atendedorRetosYReparacion: AtendedorRetosYReparacion =
+        atendedorRetos ?: AtendedorRetosYReparacion(
+            identidad, almacen, tabla, reloj, powBits, aceptando = { aceptando }
+        )
 
     /**
      * Procesa un sobre suelto i devuelve la respuesta cifrada para la clave
@@ -364,6 +373,7 @@ class GuardianCopias(
         val plano = SobresCopias.abrir(claveCopias, sobre) ?: return null
         val oferta = OfertasCopias.parse(plano)
             ?: return atendedor.procesarPlano(plano)?.sobre
+                ?: atendedorRetosYReparacion.procesarPlano(plano)?.sobre
         val respuesta = decidir(oferta)
         return SobresCopias.sellar(oferta.claveRespuesta, respuesta)
     }
@@ -458,8 +468,10 @@ class GuardianCopias(
                         )
                         procesados++
                     } else if (plano != null) {
-                        // No es oferta: puede ser peticion invisible de la 7D.
+                        // No es oferta: peticion invisible de la 7D, o reto /
+                        // oferta de reparacion de la 7E.
                         val entrega = atendedor.procesarPlano(plano)
+                            ?: atendedorRetosYReparacion.procesarPlano(plano)
                         if (entrega != null) {
                             transporte.depositar(
                                 entrega.rele, entrega.etiqueta,

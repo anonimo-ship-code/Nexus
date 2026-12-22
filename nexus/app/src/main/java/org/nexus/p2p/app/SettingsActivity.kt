@@ -89,6 +89,13 @@ class SettingsActivity : Activity() {
         val ajustesCopias = messenger.ajustesCopias()
         val estadoCopias = messenger.estadoCopias()
         root.addView(label(estadoCopias.texto()))
+        // Fase 7G: salud de la red calculada en este móvil, sin telemetría.
+        root.addView(label("Salud de la red de copias", 18f))
+        root.addView(label(estadoCopias.textoSalud(System.currentTimeMillis())))
+        root.addView(label(
+            "Estos datos se calculan en tu móvil con la tabla que ya tienes. " +
+                "No se envían a ningún servidor."
+        ))
         root.addView(button(
             if (ajustesCopias.guardarPartes) {
                 "Guardar partes de copias de otros: ACTIVADO (tocar para desactivar y borrar)"

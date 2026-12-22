@@ -1,21 +1,21 @@
 package org.nexus.p2p.security
 
 /**
- * Coarse size buckets for sealed session packets (phase 5C).
+ * Buckets gordos de tamaño para paquetes de sesion sellados (fase 5C).
  *
- * Before 5C the AEAD framing padded plaintext to 64-byte blocks, so an
- * observer could estimate message length within 64 bytes. Now the framed
- * plaintext is padded to a ladder bucket: short texts and control packets
- * are indistinguishable, and longer ones only reveal their bucket.
+ * Antes de 5C el framing AEAD rellenaba el texto plano a bloques de 64 bytes, asi k
+ * alguien mirando podia estimar el largo del mensaje con margen de 64 bytes. Ahora el texto
+ * plano encuadrado se rellena asta un bucket de la escalera: los textos cortos i los paquetes
+ * de control no se distinguen, i los mas largos solo enseñan su bucket.
  *
- * Compatibility: the framing is a 4-byte length prefix plus zero padding to
- * a multiple of 64, and old readers already accept any such multiple, so
- * old clients open 5C packets and 5C opens old packets. No format change.
+ * Compatibilidad: el framing es un prefijo de longitud de 4 bytes mas relleno a ceros asta
+ * un multiplo de 64, i los lectores viejos ya aceptan cualquier multiplo asi, asi k
+ * los clientes viejos abren paquetes 5C i 5C abre los paquetes viejos. Sin cambio de formato.
  */
 object PaddingPolicy {
     private val LADDER = intArrayOf(512, 1024, 2048, 4096, 8192, 16384, 32768, 65536)
 
-    /** Framed size (4-byte length prefix + plaintext + zero padding) for [plaintextBytes]. */
+    /** Tamaño encuadrado (prefijo de longitud de 4 bytes + texto plano + relleno a ceros) para [plaintextBytes]. */
     fun bucketFor(plaintextBytes: Int): Int {
         require(plaintextBytes >= 0) { "negative plaintext size" }
         val minimum = 4 + plaintextBytes

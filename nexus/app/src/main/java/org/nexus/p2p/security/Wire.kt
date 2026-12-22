@@ -3,7 +3,7 @@ package org.nexus.p2p.security
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
-/** Unambiguous encoding for signed/hashed/stored structures: every field is length-prefixed (4 bytes, big endian). */
+/** Codificacion sin ambiguedad para estructuras firmadas/con hash/guardadas: cada campo lleva prefijo de longitud (4 bytes, big endian). */
 object Wire {
     fun concat(vararg fields: ByteArray): ByteArray = concat(fields.asList())
 
@@ -17,9 +17,9 @@ object Wire {
     }
 
     /**
-     * Splits length-prefixed fields. Callers parsing untrusted input pass tight
-     * [maxFields]/[maxFieldBytes]; the defaults only bound pathological input
-     * (vault/chat serialisations legitimately hold thousands of fields).
+     * Parte los campos con prefijo de longitud. Quien parsea entrada no confiable pasa
+     * [maxFields]/[maxFieldBytes] ajustados; los valores por defecto solo acotan entradas patologicas
+     * (las serializaciones de vault/chat si k guardan miles de campos legitamente).
      */
     fun split(data: ByteArray, maxFields: Int = 65_536, maxFieldBytes: Int = 16 * 1024 * 1024): List<ByteArray> {
         val out = ArrayList<ByteArray>()

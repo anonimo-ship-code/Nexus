@@ -10,15 +10,15 @@ import org.nexus.p2p.transport.Address
 import org.nexus.p2p.transport.RelayClient
 
 /**
- * Encrypted, fragmented backups. The snapshot is encrypted locally with a key derived (scrypt) from
- * recovery phrase + password, split k-of-n, and each fragment is stored under its own tag on a
- * different volunteer relay. Recovery needs phrase, password and at least k reachable fragments.
+ * Copias cifradas y fragmentadas. La foto se cifra en local con una clave derivada (scrypt) de la
+ * frase de recuperacion + contraseña, se parte k-de-n, y cada fragmento se guarda con su propio tag en un
+ * relay voluntario distinto. Para recuperar hacen falta la frase, la contraseña i al menos k fragmentos alcanzables.
  *
- * Phase 3 ("NXB2"): fragment metadata (k, n, index, total length, salt, scrypt cost) is bound
- * into the AEAD associated data, collect() gathers every candidate fragment from every relay
- * (not just the first parseable one per index), and recover() tries metadata groups and share
- * combinations so one poisoned or foreign fragment cannot block recovery. Legacy "NXB1"
- * fragments remain recoverable.
+ * Fase 3 ("NXB2"): los metadatos del fragmento (k, n, indice, longitud total, salt, coste scrypt) van atados
+ * en los datos asociados del AEAD, collect() junta cada fragmento candidato de cada relay
+ * (no solo el primero que se puede parsear por indice), y recover() prueba grupos de metadatos y combinaciones de
+ * partes para que un fragmento envenenado o de otro no pueda bloquear la recuperacion. Los fragmentos viejos "NXB1"
+ * todabia se pueden recuperar.
  */
 object BackupManager {
     const val TTL_SECONDS = 90 * 24 * 3600
@@ -34,7 +34,7 @@ object BackupManager {
         }
     }
 
-    /** 120 random bits as 6 groups of 4 characters. Show it once; losing it means losing the backup. */
+    /** 120 bits aleatorios en 6 grupos de 4 caracteres. Enseñarla una vez; perderla es perder la copia. */
     fun generatePhrase(): String = (0 until 24).map { ALPHABET[random.nextInt(32)] }.chunked(4).joinToString("-") { it.joinToString("") }
 
     private fun normalize(phrase: String) = phrase.uppercase().filter { it in ALPHABET }
@@ -51,10 +51,10 @@ object BackupManager {
         val salt = ByteArray(32).also(random::nextBytes)
         val key = deriveKey(phrase, password, salt, params.scryptN)
         try {
-            // KalynaGcm frames plaintext (4-byte length + padding to 64-byte
-            // blocks) and adds a 64-byte nonce and 64-byte tag, so the blob
-            // is larger than snapshot.size + 128. The AAD length must be the
-            // exact blob size that recover() reads back from the fragment.
+            // KalynaGcm encuadra el texto plano (longitud de 4 bytes + relleno asta bloques de
+            // 64 bytes) y añade un nonce de 64 bytes y un tag de 64 bytes, asi que el blob
+            // es mas grande que snapshot.size + 128. La longitud del AAD tiene que ser el
+            // tamaño exacto del blob que recover() vuelve a leer del fragmento.
             val framedSize = ((snapshot.size + 4 + 63) / 64) * 64
             val blobLength = KalynaGcm.NONCE_BYTES + framedSize + KalynaGcm.TAG_BITS / 8
             require(blobLength <= MAX_BLOB_BYTES) { "Snapshot too large to back up." }
@@ -78,15 +78,15 @@ object BackupManager {
         val expectedId = backupId(phrase)
         val parsed = shares.mapNotNull { parse(it) }.filter { it.id.contentEquals(expectedId) }
         if (parsed.isEmpty()) throw CryptoFailure("No fragments for this recovery phrase.")
-        // Group by full metadata: fragments of different backups/params never mix.
+        // Agrupar por metadatos completos: fragmentos de copias/parametros distintos nunca se mezclan.
         val groups = parsed.groupBy { listOf(it.version, it.k, it.n, it.length, it.scryptN, Wire.hex(it.salt)) }
             .values.sortedByDescending { g -> g.map { it.index }.distinct().size }
         for (group in groups) {
             val first = group.first()
             val byIndex = group.groupBy { it.index }
             if (byIndex.size < first.k) continue
-            // Try combinations: a poisoned share for one index must not block
-            // recovery when other indices (or another copy) are valid.
+            // Probar combinaciones: una parte envenenada de un indice no deve bloquear la
+            // recuperacion cuando otros indices (u otra copia) son validos.
             for (indices in combinations(byIndex.keys.sorted(), first.k)) {
                 val variants = indices.map { byIndex.getValue(it).distinctBy { s -> Wire.hex(s.data) } }
                 for (choice in product(variants)) {
@@ -106,7 +106,7 @@ object BackupManager {
                             )
                         )
                     } catch (_: Exception) {
-                        // Wrong combination / poisoned share: keep trying.
+                        // Combinacion mala / parte envenenada: seguir probando.
                     } finally {
                         key.fill(0)
                     }
@@ -116,7 +116,7 @@ object BackupManager {
         throw CryptoFailure("Backup could not be recovered: not enough valid fragments, or wrong phrase/password.")
     }
 
-    /** Fragment i goes to relay i mod relays.size. Returns how many were accepted. */
+    /** El fragmento i va al relay i mod relays.size. Devuelve cuantos se an aceptado. */
     fun distribute(shares: List<ByteArray>, phrase: String, relays: List<Address>): Int {
         if (relays.isEmpty()) return 0
         val id = backupId(phrase)
@@ -126,10 +126,10 @@ object BackupManager {
     }
 
     /**
-     * Collects every candidate fragment from every relay. Unlike the old
-     * first-parseable-wins scan, all blobs under each tag are kept (filtered
-     * to this backupId and matching index) so recover() can skip poisoned
-     * ones. Stops scanning indices beyond the largest n seen.
+     * Junta cada fragmento candidato de cada relay. Al contrario que el barrido viejo de
+     * el-primero-que-se-parsea-gana, se guardan todos los blobs de cada tag (filtrados
+     * a este backupId y al indice que toca) para que recover() pueda saltarse los
+     * envenenados. Deja de barrer indices mas alla del n mas grande que se a visto.
      */
     fun collect(phrase: String, relays: List<Address>): List<ByteArray> {
         val id = backupId(phrase)
@@ -180,8 +180,8 @@ object BackupManager {
         if (items.size < k) return emptyList()
         if (items.size == k) return listOf(items)
         val head = items.first(); val rest = items.drop(1)
-        // Cap the search: with <=32 indices and k>=1 this stays small in practice
-        // because valid fragments are tried first via group ordering.
+        // Poner tope a la busqueda: con <=32 indices y k>=1 esto se queda pequeño en la practica
+        // porque los fragmentos validos se prueban primero por el orden de los grupos.
         return (combinations(rest, k - 1).map { listOf(head) + it } + combinations(rest, k)).take(256)
     }
 

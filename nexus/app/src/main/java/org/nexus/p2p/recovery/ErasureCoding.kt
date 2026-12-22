@@ -1,6 +1,6 @@
 package org.nexus.p2p.recovery
 
-/** k-of-n Reed-Solomon style erasure coding over GF(256) (Vandermonde). Any k shares rebuild the data. */
+/** Codificacion de borrado tipo Reed-Solomon k-de-n sobre GF(256) (Vandermonde). Con cualkier k partes se reconstruyen los datos. */
 object ErasureCoding {
     private val exp = IntArray(512)
     private val log = IntArray(256)
@@ -21,7 +21,7 @@ object ErasureCoding {
 
     fun shareSize(length: Int, k: Int) = (length + k - 1) / k
 
-    /** Returns n shares; share i uses evaluation point i + 1. */
+    /** Devuelve n partes; la parte i usa el punto de evaluacion i + 1. */
     fun encode(data: ByteArray, k: Int, n: Int): List<ByteArray> {
         require(k in 1..n && n <= 255) { "Invalid k/n." }
         val size = shareSize(data.size, k)
@@ -42,7 +42,7 @@ object ErasureCoding {
         }
     }
 
-    /** [shares] maps share index (0-based) to its bytes; needs at least k entries of equal size. */
+    /** [shares] mapea el indice de la parte (desde 0) a sus bytes; hacen falta al menos k entradas del mismo tamaño. */
     fun decode(shares: Map<Int, ByteArray>, k: Int, length: Int): ByteArray {
         require(shares.size >= k) { "Not enough shares." }
         val chosen = shares.entries.sortedBy { it.key }.take(k)
@@ -50,7 +50,7 @@ object ErasureCoding {
         require(chosen.all { it.value.size == size }) { "Share sizes differ." }
         require(length <= size * k) { "Invalid length." }
 
-        // Invert the k x k Vandermonde matrix with Gauss-Jordan elimination.
+        // Se invierte la matriz Vandermonde k x k con eliminacion de Gauss-Jordan.
         val a = Array(k) { r ->
             val x = chosen[r].key + 1
             IntArray(2 * k) { c ->

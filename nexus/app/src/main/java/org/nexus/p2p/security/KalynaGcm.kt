@@ -9,13 +9,13 @@ import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
 
 /**
- * DSTU 7624 Kalyna-512/512-GCM, implemented by Bouncy Castle's KGCM mode.
+ * DSTU 7624 Kalyna-512/512-GCM, echo con el modo KGCM de Bouncy Castle.
  *
- * This boundary deliberately accepts only a 512-bit message key and a full
- * 512-bit nonce/tag. Callers must derive a fresh message key from the session
- * ratchet for every encryption. The function frames plaintext to whole
- * 512-bit blocks so that protocol messages do not depend on unverified
- * partial-block interoperability behaviour.
+ * Este limite a proposito solo acepta una clave de mensaje de 512 bits i un nonce/tag
+ * completo de 512 bits. Quien llama tiene k sacar una clave de mensaje nueva del
+ * ratchet de sesion para cada cifrado. La funcion encuadra el texto plano a bloques
+ * enteros de 512 bits para k los mensajes del protocolo no dependan de como se
+ * comporta la interoperabilidad de bloques parciales sin verificar.
  */
 object KalynaGcm {
     const val KEY_BYTES = 64
@@ -103,9 +103,9 @@ object KalynaGcm {
 
     private fun frame(plaintext: ByteArray, padBucketBytes: Int = BLOCK_BYTES): ByteArray {
         require(plaintext.size <= MAX_PLAINTEXT_BYTES) { "Message is too large." }
-        // Phase 5C: session packets pad to a coarse bucket (PaddingPolicy);
-        // the reader already accepts any multiple of BLOCK_BYTES with zero
-        // padding, so old and new clients open each other's packets.
+        // Fase 5C: los paquetes de sesion se rellenan asta un bucket gordo (PaddingPolicy);
+        // el lector ya acepta cualquier multiplo de BLOCK_BYTES con relleno a ceros,
+        // asi k clientes viejos i nuevos se abren los paquetes entre ellos.
         require(padBucketBytes >= BLOCK_BYTES && padBucketBytes % BLOCK_BYTES == 0) {
             "Padding bucket must be a multiple of the block size."
         }

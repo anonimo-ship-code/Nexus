@@ -14,14 +14,14 @@ import org.nexus.p2p.security.MlKem1024
 import org.nexus.p2p.security.Wire
 
 /**
- * Public prekeys published (e.g. inside the contact QR); signed by the owner's identity key.
+ * Prekeys publicas publicadas (p. ej. dentro del QR de contacto); firmadas con la clave de identidad del dueño.
  *
- * Phase 4A bundle (v2): generation, issued-at, expiry (max 14 days) and a random
- * bundle id are inside the identity signature, so an old bundle cannot be
- * replayed as current and an initiation names the exact bundle it used.
- * Legacy v1 bundles (no generation/expiry) still parse so stored contacts keep
- * their history, but [isUsableAt] is always false for them: no new session may
- * start against a bundle that never expires.
+ * Bundle de la fase 4A (v2): la generacion, cuando se emitio, la caducidad (maximo 14 dias) y un id de
+ * bundle aleatorio van dentro de la firma de identidad, asi un bundle viejo no se puede
+ * reproducir como si fuera el actual y una iniciacion nombra el bundle exacto que uso.
+ * Los bundles v1 viejos (sin generacion/caducidad) todabia se parsean para que los contactos guardados conserven
+ * su historial, pero [isUsableAt] siempre es false para ellos: ninguna sesion nueva puede
+ * empezar contra un bundle que no caduca nunca.
  */
 class PrekeyBundle(
     val identityKey: ByteArray,
@@ -47,7 +47,7 @@ class PrekeyBundle(
 
     fun isAuthentic(): Boolean = IdentityVerifier.verify(identityKey, signedBytes(), signature)
 
-    /** Short-lived and current at [nowMillis] (5 minutes of clock skew allowed). */
+    /** De vida corta y vigente en [nowMillis] (se permiten 5 minutos de desfase de reloj). */
     fun isUsableAt(nowMillis: Long): Boolean =
         !isLegacy && bundleId.size == ID_BYTES &&
             issuedAtMillis <= nowMillis + MAX_FUTURE_MILLIS &&
@@ -65,7 +65,7 @@ class PrekeyBundle(
     }
 
     companion object {
-        // ML-KEM-1024 encapsulation key is 1568 bytes; Ed25519/X25519 keys 32, signature 64.
+        // La clave de encapsulacion ML-KEM-1024 son 1568 bytes; las claves Ed25519/X25519 32, la firma 64.
         const val KEM_PUBLIC_BYTES = 1568
         const val ID_BYTES = 16
         const val LIFETIME_MILLIS = 14L * 24 * 3600 * 1000
@@ -98,7 +98,7 @@ class PrekeyBundle(
     }
 }
 
-/** Private half of a [PrekeyBundle]. Keep it only in Keystore-protected storage. */
+/** Mitad privada de un [PrekeyBundle]. Guardarla solo en almacenamiento protejido por Keystore. */
 class LocalPrekeys internal constructor(
     val bundle: PrekeyBundle,
     internal val kemPrivateKey: ByteArray,
@@ -106,8 +106,8 @@ class LocalPrekeys internal constructor(
 ) {
     fun clear() {
         kemPrivateKey.fill(0)
-        // Best effort: Bouncy Castle may hand back a copy of the X25519
-        // private key, so this wipe is defence in depth, not a guarantee.
+        // Lo mejor que se puede: Bouncy Castle igual devuelve una copia de la clave privada
+        // X25519, asi que este borrado es defensa en profundidad, no una garantia.
         runCatching { x25519Private.encoded.fill(0) }
     }
 
@@ -123,17 +123,17 @@ class LocalPrekeys internal constructor(
 }
 
 /**
- * First message of a session, sent by the initiator. Names the exact prekey
- * bundle used.
+ * Primer mensaje de una sesion, lo manda el iniciador. Nombra el bundle de prekeys
+ * exacto que se a usado.
  *
- * Phase 5D (sealed sender): the initiator identity, creation time and the
- * initiation signature no longer travel in clear. They are inside
- * [sealedCiphertext], an AEAD envelope keyed from the same ML-KEM-1024 +
- * X25519 secrets as the session (separate HKDF label), bound as AAD to the
- * bundle id/generation and the ephemeral/KEM values. A relay or LAN observer
- * sees only the recipient bundle it was addressed to — which the mailbox tag
- * already revealed — not who opened the session. The old clear format is not
- * parsed at all: no dual trust in a format that leaks the sender.
+ * Fase 5D (sealed sender): la identidad del iniciador, la hora de creacion y la
+ * firma de la iniciacion ya no viajan en claro. Van dentro de
+ * [sealedCiphertext], un sobre AEAD con clave sacada de los mismos secretos ML-KEM-1024 +
+ * X25519 de la sesion (etiqueta HKDF aparte), atado como AAD al
+ * id/generacion del bundle y a los valores efimero/KEM. Un relay o alguien mirando la LAN
+ * solo ve el bundle destinatario al que iba — que el tag del buzon
+ * ya enseñaba — no quien a abierto la sesion. El formato viejo en claro ni se
+ * parsea: nada de confiar en dos formatos si uno filtra quien manda.
  */
 class Initiation(
     val ephemeralX25519: ByteArray,
@@ -149,12 +149,12 @@ class Initiation(
     )
 
     companion object {
-        // Envelope plaintext is identity(32) + createdAt(8) + signature(64),
-        // length-prefixed and framed to 128 bytes; plus the 64-byte tag.
+        // El texto plano del sobre es identity(32) + createdAt(8) + signature(64),
+        // con prefijo de longitud y encuadrado a 128 bytes; mas el tag de 64 bytes.
         const val SEALED_BYTES = 192
 
         fun fromBytes(data: ByteArray): Initiation {
-            // ML-KEM-1024 ciphertext is 1568 bytes; ephemeral 32, nonce 64.
+            // El ciphertext ML-KEM-1024 son 1568 bytes; el efimero 32, el nonce 64.
             val f = try {
                 Wire.split(data, maxFields = 6, maxFieldBytes = PrekeyBundle.KEM_PUBLIC_BYTES)
             } catch (error: CryptoFailure) {
@@ -170,7 +170,7 @@ class Initiation(
     }
 }
 
-/** Result of accepting a sealed initiation: the sender is known only now. */
+/** Resultado de aceptar una iniciacion sellada: el que manda solo se conoce ahora. */
 class AcceptedInitiation(
     val session: Session,
     val identityKey: ByteArray,
@@ -178,16 +178,16 @@ class AcceptedInitiation(
 )
 
 /**
- * Hybrid session establishment: ML-KEM-1024 + X25519, bound to the Ed25519 identities.
- * The root secret is derived from both shared secrets, so breaking only one of them is not enough.
+ * Establecimiento de sesion hibrida: ML-KEM-1024 + X25519, atado a las identidades Ed25519.
+ * El secreto raiz se deriva de los dos secretos compartidos, asi que romper solo uno no basta.
  *
- * The caller MUST compare [org.nexus.p2p.security.IdentityVerifier.fingerprint] of the peer
- * out of band (or have it pinned) — this class only proves the keys belong to that identity.
+ * Quien llama TIENE que comparar [org.nexus.p2p.security.IdentityVerifier.fingerprint] del otro
+ * por otro canal (o tenerla fijada) — esta clase solo demuestra que las claves son de esa identidad.
  */
 object HybridHandshake {
-    /** Initiations older than this are rejected even if correctly signed. */
+    /** Las iniciaciones mas viejas que esto se rechazan aunque esten bien firmadas. */
     const val MAX_INIT_AGE_MILLIS = 72L * 3600 * 1000
-    /** A just-expired bundle still accepts initiations created while it was valid. */
+    /** Un bundle recien caducado todabia acepta iniciaciones creadas cuando era valido. */
     const val BUNDLE_GRACE_MILLIS = 48L * 3600 * 1000
     private val random = SecureRandom()
 
@@ -231,14 +231,14 @@ object HybridHandshake {
             try {
                 ephemeral.generateSecret(X25519PublicKeyParameters(remote.x25519PublicKey, 0), dh, 0)
             } catch (error: IllegalStateException) {
-                // Bouncy Castle rejects small-order X25519 points this way.
+                // Bouncy Castle rechaza asi los puntos X25519 de orden pequeño.
                 throw SessionFailure(SessionFailureReason.MALFORMED, error)
             }
             if (dh.all { it == 0.toByte() }) throw SessionFailure(SessionFailureReason.MALFORMED)
             val transcript = transcript(remote, identity.signingPublicKey, ephemeralPublic, encapsulation.ciphertext, now)
             val signature = identity.sign(initiationSigned(transcript))
             val session = deriveSession(encapsulation.sharedSecret, dh, transcript, true, now, policy, clock)
-            // Phase 5D: seal identity + time + signature for the recipient.
+            // Fase 5D: sellar identidad + hora + firma para el destinatario.
             val coreHash = sealedCoreHash(remote, ephemeralPublic, encapsulation.ciphertext)
             val envelopeKey = envelopeKey(encapsulation.sharedSecret, dh, coreHash)
             val sealed = try {
@@ -273,9 +273,9 @@ object HybridHandshake {
         clock: () -> Long = System::currentTimeMillis
     ): AcceptedInitiation {
         val now = clock()
-        // The initiation must name this exact bundle, and the bundle must not
-        // be past its in-flight grace. (Usability at creation time is checked
-        // after opening the envelope, which carries the creation time.)
+        // La iniciacion tiene que nombrar este bundle exacto, y el bundle no puede
+        // estar pasado de su gracia en vuelo. (Que fuera usable al crearse se comprueba
+        // despues de abrir el sobre, que es el que lleva la hora de creacion.)
         if (initiation.bundleGeneration != prekeys.bundle.generation ||
             !initiation.bundleId.contentEquals(prekeys.bundle.bundleId) ||
             prekeys.bundle.expiresAtMillis <= now - BUNDLE_GRACE_MILLIS
@@ -303,7 +303,7 @@ object HybridHandshake {
             throw SessionFailure(SessionFailureReason.MALFORMED, error)
         }
         try {
-            // Open the sealed sender envelope before trusting anything in it.
+            // Abrir el sobre sealed sender antes de confiar en nada de lo que trae.
             val coreHash = sealedCoreHash(prekeys.bundle, initiation.ephemeralX25519, initiation.kemCiphertext)
             val envelopeKey = envelopeKey(kemSecret, dh, coreHash)
             val inner = try {
@@ -327,9 +327,9 @@ object HybridHandshake {
             val identityKey = f[0]
             val createdAtMillis = Wire.toLong(f[1])
             val signature = f[2]
-            // Freshness: small future skew, at most 72 h old. A captured
-            // initiation replayed later is rejected here and by the caller's
-            // persistent seen-hash registry.
+            // Frescura: poco desfase hacia el futuro, como mucho 72 h de viejo. Una iniciacion
+            // capturada y reproducida luego se rechaza aqui y tambien por el registro persistente
+            // de hashes vistos de quien llama.
             if (createdAtMillis > now + PrekeyBundle.MAX_FUTURE_MILLIS ||
                 createdAtMillis < now - MAX_INIT_AGE_MILLIS
             ) throw SessionFailure(SessionFailureReason.MESSAGE_EXPIRED)
@@ -351,7 +351,7 @@ object HybridHandshake {
         }
     }
 
-    /** AAD/salt binding the envelope to bundle, ephemeral and KEM ciphertext. */
+    /** AAD/salt que ata el sobre al bundle, al efimero y al ciphertext KEM. */
     private fun sealedCoreHash(responder: PrekeyBundle, ephemeral: ByteArray, kemCt: ByteArray): ByteArray =
         MessageDigest.getInstance("SHA-512").digest(
             Wire.concat(
@@ -387,7 +387,7 @@ object HybridHandshake {
         createdAt: Long, policy: MessagePolicy, clock: () -> Long
     ): Session {
         val ikm = kemSecret + dh
-        // Phase 4B: v3 root material also yields the epoch-ratchet root key.
+        // Fase 4B: el material raiz v3 tambien da la clave raiz del ratchet de epoch.
         val material = Hkdf.sha512(ikm, transcript, Wire.ascii("NEXUS/v3/root"), 64 + 64 + Session.ID_BYTES + 32 + 64)
         ikm.fill(0)
         val chainA = material.copyOfRange(0, 64)

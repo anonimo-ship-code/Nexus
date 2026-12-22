@@ -9,8 +9,8 @@ import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /**
- * Local installation identity: random 16-byte id plus an Ed25519 signing key.
- * The seed returned by [exportSeed] must only ever be stored wrapped by the Android Keystore.
+ * Identidad local de la instalacion: id aleatorio de 16 bytes mas una clave de firma Ed25519.
+ * La seed k debuelve [exportSeed] solo se puede guardar envuelta por el Android Keystore.
  */
 class LocalIdentity private constructor(
     val id: ByteArray,
@@ -51,7 +51,7 @@ class LocalIdentity private constructor(
 object IdentityVerifier {
     fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
         if (publicKey.size != 32 || signature.size != 64) return false
-        // Null/weak encodings are never a real identity or signature.
+        // Las codificaciones nulas o debiles nunca son una identidad ni una firma de verdad.
         if (publicKey.all { it == 0.toByte() }) return false
         if (signature.copyOfRange(0, 32).all { it == 0.toByte() } ||
             signature.copyOfRange(32, 64).all { it == 0.toByte() }
@@ -66,7 +66,7 @@ object IdentityVerifier {
         }
     }
 
-    /** 240-bit fingerprint shown as 12 groups of 5 hex characters, for out-of-band comparison. */
+    /** Huella de 240 bits enseñada como 12 grupos de 5 caracteres hex, para compararla fuera de banda. */
     fun fingerprint(publicKey: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-512")
         digest.update(Wire.ascii("NEXUS-FP-v1"))

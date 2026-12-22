@@ -18,21 +18,21 @@ import org.nexus.p2p.transport.Frames
 import org.nexus.p2p.transport.RelayClient
 
 /**
- * Opaque store-and-forward node, protocol v2 (phase 1A).
+ * Nodo opaco store-and-forward, protocolo v2 (fase 1A).
  *
- * PUT stays unauthenticated (anyone may drop a blob in a mailbox), but reading
- * and deleting require a signed CLAIM of ownership: FETCH2 is non-destructive
- * and paged by sequence cursor, DELETE2 removes only the sequences the owner
- * confirms after persisting them. The destructive v1 GET is dead; the v1
- * FETCH only serves unclaimed tags (backup fragments).
+ * PUT sigue sin autenticar (cualquiera puede dejar un blob en un buzon), pero leer
+ * y borrar piden un CLAIM firmado de propiedad: FETCH2 no destruye nada
+ * y va paginado por cursor de secuencia, DELETE2 solo borra las secuencias que el dueño
+ * confirma despues de guardarlas. El GET v1 destructivo esta muerto; el
+ * FETCH v1 solo sirve tags sin reclamar (fragmentos de copia).
  *
- * Inbox claims (kind 0) are verifiable: tag must be the inbox tag derived
- * from the owner key, and a valid inbox claim overrides any session claim on
- * that tag, so holding someone's contact card is not enough to squat or
- * drain their inbox. Session claims (kind 1) are first-come until expiry.
+ * Los claims de inbox (kind 0) se pueden verificar: el tag tiene que ser el tag de inbox derivado
+ * de la clave del dueño, y un claim de inbox valido gana a cualkier claim de sesion sobre
+ * ese tag, asi que tener la tarjeta de contacto de alguien no basta para okupar o
+ * vaciar su inbox. Los claims de sesion (kind 1) son para el primero que llega asta que caducan.
  *
- * The relay learns which tags belong to an identity; anonymity against the
- * relay is a later phase. It never learns keys or plaintext.
+ * El relay aprende que tags son de una identidad; el anonimato contra el
+ * relay es una fase posterior. Nunca aprende claves ni texto plano.
  */
 class RelayServer(
     private val port: Int,
@@ -42,9 +42,9 @@ class RelayServer(
     private val maxPerTag: Int = 256,
     private val maxTotalBytes: Long = 256L * 1024 * 1024,
     private val clock: () -> Long = System::currentTimeMillis,
-    /** Public "host:port" of this relay; when set, signed requests must name it. */
+    /** "host:port" publico de este relay; si esta puesto, las peticiones firmadas lo tienen que nombrar. */
     private val relayId: String = "",
-    /** Anti-DoS caps (phase 2): distinct mailbox tags, claims and per-IP request rate. */
+    /** Topes anti-DoS (fase 2): tags de buzon distintos, claims y ritmo de peticiones por IP. */
     private val maxTags: Int = 4096,
     private val maxClaims: Int = 8192,
     private val maxRequestsPerMinutePerIp: Int = 600,
@@ -60,7 +60,7 @@ class RelayServer(
     private var sequence = 0L
     private var server: ServerSocket? = null
 
-    // Bounded on purpose: no unbounded threads/sockets, whatever connects.
+    // Con tope a proposito: nada de hilos/sockets sin limite, se conecte lo que se conecte.
     private val pool = ThreadPoolExecutor(
         16, 16, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(48),
         { r -> Thread(r, "nexus-relay").apply { isDaemon = true } }
@@ -70,7 +70,7 @@ class RelayServer(
     private val rate = ConcurrentHashMap<String, LongArray>() // ip -> [windowStart, requests, puts]
     val boundPort: Int get() = server?.localPort ?: 0
 
-    /** Phase 5C: forgets every stored blob (claims are kept). Owner-initiated purge. */
+    /** Fase 5C: olvida cada blob guardado (los claims se quedan). Purga que inicia el dueño. */
     @Synchronized fun purgeAll() {
         boxes.values.forEach { blobs -> blobs.forEach { it.file?.delete() } }
         boxes.clear()
@@ -132,7 +132,7 @@ class RelayServer(
         }
     }
 
-    /** Fixed-window per-IP rate limit; the map itself is capped and swept. */
+    /** Limite de ritmo por IP en ventana fija; el propio mapa tiene tope y se barre. */
     private fun allowRequest(ip: String, isPut: Boolean): Boolean {
         val now = clock()
         if (rate.size > 4096) rate.entries.removeAll { now - it.value[0] > 60_000 }
@@ -152,10 +152,10 @@ class RelayServer(
         val tag = Wire.hex(tagBytes)
         return when (request[0]) {
             RelayClient.PUT -> put(tag, request)
-            // v1 destructive GET is dead: it must never drain a mailbox again.
+            // el GET v1 destructivo esta muerto: nunca deve volver a vaciar un buzon.
             RelayClient.GET -> byteArrayOf(2)
             RelayClient.FETCH -> {
-                // v1 unauthenticated fetch only for unclaimed tags (backups).
+                // fetch v1 sin autenticar solo para tags sin reclamar (copias).
                 if (claims.containsKey(tag)) byteArrayOf(1)
                 else byteArrayOf(0) + Wire.concat((boxes[tag] ?: emptyList<Blob>()).map { it.data })
             }
@@ -205,8 +205,8 @@ class RelayServer(
         val existing = claims[tag]
         if (existing == null && claims.size >= maxClaims) return byteArrayOf(1)
         if (existing != null && !existing.owner.contentEquals(owner)) {
-            // A verifiable inbox claim beats a squatting session claim; nothing
-            // else overrides a live claim by another owner.
+            // Un claim de inbox verificable gana a un claim de sesion okupa; nada
+            // mas gana a un claim vivo de otro dueño.
             if (!(inbox && !existing.inbox)) return byteArrayOf(1)
         }
         claims[tag] = Claim(owner, expiry, inbox || (existing?.inbox == true && existing.owner.contentEquals(owner)))

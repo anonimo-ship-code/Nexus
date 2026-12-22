@@ -1,11 +1,11 @@
 package org.nexus.p2p.security
 
 /**
- * Boundary for the verified NEXUS cryptographic implementation.
+ * Limite de la implementacion criptografica verificada de NEXUS.
  *
- * Message creation and local persistence must require isReady == true.
- * This phase deliberately supplies no fallback cipher, mock encryption, or
- * plaintext mode.
+ * Crear mensajes i guardar en local tiene k exigir isReady == true.
+ * Esta fase a proposito no da ningun cipher de reserva, ni cifrado de mentira, ni
+ * modo en texto plano.
  */
 interface CryptoReadiness {
     val isReady: Boolean

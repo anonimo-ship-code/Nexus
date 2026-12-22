@@ -9,14 +9,14 @@ import org.nexus.p2p.session.PrekeyBundle
 import org.nexus.p2p.transport.Address
 
 /**
- * What you share with a contact (as text or QR): alias, signed prekeys and where you can be reached.
+ * Lo que compartes con un contacto (en texto o QR): alias, prekeys firmadas y por donde se te puede localizar.
  *
- * v2 cards (nexus2:/NEXUS2:) are signed whole: version, alias, prekey bundle,
- * addresses, issued-at, expiry and a monotonic generation are all covered by
- * the identity key, so nobody can rewrite the alias or the routes of a card
- * they merely hold. v1 cards (nexus1:/NEXUS1:) only authenticate the prekey
- * bundle; they are still readable for migration, but their alias and
- * addresses are unauthenticated and they must never replace a v2 card.
+ * Las tarjetas v2 (nexus2:/NEXUS2:) van firmadas enteras: la version, el alias, el bundle de prekeys,
+ * las direcciones, cuando se emitio, cuando caduca y una generacion que solo sube, todo eso lo cubre
+ * la clave de identidad, asi que nadie puede reescribir el alias ni las rutas de una tarjeta que
+ * solo tiene en sus manos. Las v1 (nexus1:/NEXUS1:) solo autentican el bundle de
+ * prekeys; todabia se pueden leer para migrar, pero su alias y sus
+ * direcciones no estan autenticados y nunca deven sustituir a una tarjeta v2.
  */
 class ContactCard(
     val alias: String,
@@ -32,7 +32,7 @@ class ContactCard(
     val contactId: String get() = idOf(bundle.identityKey)
     val isLegacy: Boolean get() = version < 2
 
-    /** Addresses pointing at loopback/private/link-local space: importing needs explicit user confirmation. */
+    /** Direcciones que apuntan a loopback/privadas/link-local: para importarlas hace falta que el usuario lo confirme esplicitamente. */
     val privateAddresses: List<String> get() = addresses.filter { isPrivateAddress(it) }
 
     fun toBytes(): ByteArray = if (version >= 2) Wire.concat(
@@ -43,12 +43,12 @@ class ContactCard(
     fun toText(): String =
         (if (version >= 2) PREFIX else LEGACY_PREFIX) + Base64.getUrlEncoder().withoutPadding().encodeToString(toBytes())
 
-    /** Text for a QR code: only upper-case alphanumerics, so QR alphanumeric mode (densest) applies. */
+    /** Texto para un codigo QR: solo alfanumericos en mayusculas, asi se usa el modo alphanumeric del QR (el que mas mete). */
     fun toQrText(): String = (if (version >= 2) QR_PREFIX else LEGACY_QR_PREFIX) + Base45.encode(toBytes())
 
     fun addressList(kind: String): List<Address> = addresses.mapNotNull(Address::parse).filter { it.kind == kind }
 
-    /** True when alias, routes or prekeys differ from [other] (identity is the same by construction). */
+    /** True si el alias, las rutas o las prekeys son distintos a los de [other] (la identidad es la misma por construccion). */
     fun contentDiffersFrom(other: ContactCard): Boolean =
         alias != other.alias || addresses != other.addresses || !bundle.toBytes().contentEquals(other.bundle.toBytes())
 
@@ -61,7 +61,7 @@ class ContactCard(
         const val MAX_ADDRESS_LENGTH = 128
         const val MAX_LIFETIME_MILLIS = 366L * 24 * 3600 * 1000
 
-        /** Issues a signed v2 card. [sign] is the owner's identity signer. */
+        /** Emite una tarjeta v2 firmada. [sign] es el firmante de identidad del dueño. */
         fun issue(
             alias: String, bundle: PrekeyBundle, addresses: List<String>,
             issuedAtMillis: Long, expiresAtMillis: Long, generation: Long,
@@ -86,7 +86,7 @@ class ContactCard(
             Wire.longBytes(issuedAtMillis), Wire.longBytes(expiresAtMillis), Wire.longBytes(generation)
         )
 
-        /** Accepts the text from a scanned QR code (or the pasted text form), v2 or legacy v1. */
+        /** Acepta el texto de un QR escaneado (o el texto pegado), sea v2 o v1 antigua. */
         fun fromAnyText(text: String): ContactCard {
             val t = text.trim()
             return when {
@@ -105,14 +105,14 @@ class ContactCard(
         fun fromBytes(data: ByteArray): ContactCard = fromBytes(data, verify = true)
 
         /**
-         * With [verify] false the card is only parsed (sizes/addresses still
-         * checked); signatures are NOT checked. Group updates use this so the
-         * admin can be authorised before paying for member-card verification.
+         * Con [verify] a false la tarjeta solo se parsea (los tamaños y direcciones si se
+         * comprueban); las firmas NO se comprueban. Las actualizaciones de grupo usan esto para poder
+         * autorizar primero al admin antes de pagar el coste de verificar las tarjetas de los miembros.
          */
         internal fun fromBytes(data: ByteArray, verify: Boolean): ContactCard {
             val f = Wire.split(data, maxFields = 8, maxFieldBytes = 8192)
-            // v2 starts with a 1-byte version field; v1 starts with the alias (never a single 0x02 field
-            // followed by 7 more fields, because v1 has exactly 3 fields).
+            // v2 empieza con un campo de version de 1 byte; v1 empieza con el alias (nunca un campo suelto 0x02
+            // seguido de otros 7 campos, porque v1 tiene justo 3 campos).
             if (f.size == 8 && f[0].size == 1 && f[0][0].toInt() == 2) {
                 if (f[4].size != 8 || f[5].size != 8 || f[6].size != 8) throw CryptoFailure("Malformed contact card.")
                 val card = ContactCard(
@@ -162,7 +162,7 @@ class ContactCard(
             }
         }
 
-        /** tcp:/relay: scheme, sane host charset, port 1..65535, bounded length. */
+        /** Esquema tcp:/relay:, charset de host normal, puerto 1..65535 y longitud con tope. */
         fun isValidAddress(text: String): Boolean {
             if (text.length > MAX_ADDRESS_LENGTH) return false
             val address = Address.parse(text) ?: return false
@@ -173,12 +173,12 @@ class ContactCard(
             return true
         }
 
-        /** Loopback, private, link-local, CGNAT, multicast or unspecified destinations. */
+        /** Destinos loopback, privados, link-local, CGNAT, multicast o sin especificar. */
         fun isPrivateAddress(text: String): Boolean {
             val host = Address.parse(text)?.host?.lowercase() ?: return true
             if (host == "localhost" || host.endsWith(".local")) return true
             val parts = host.split(".")
-            if (parts.size != 4) return false // a DNS name: cannot classify without resolving
+            if (parts.size != 4) return false // es un nombre DNS: no se puede clasificar sin resolverlo
             val octets = parts.map { it.toIntOrNull() ?: return false }
             if (octets.any { it !in 0..255 }) return true
             val (a, b) = octets[0] to octets[1]
@@ -204,13 +204,13 @@ class Contact(val id: String, var alias: String, var card: ContactCard, var veri
     }
 }
 
-// IN_RELAY is appended last so stored ordinals of the older states do not shift.
+// IN_RELAY se añade al final para que los ordinales guardados de los estados viejos no se muevan.
 enum class MessageStatus { QUEUED, SENT, DELIVERED, READ, EXPIRED, RECEIVED, IN_RELAY }
 
 /**
- * Explicit outcome of processing an incoming frame (phase 1C).
- * Only [AcceptedPersisted] and [Duplicate] may be ACKed positively over TCP
- * or deleted from a relay without further thought.
+ * Resultado esplicito de procesar un frame que entra (fase 1C).
+ * Solo [AcceptedPersisted] y [Duplicate] se pueden confirmar con ACK positivo por TCP
+ * o borrar de un relay sin pensarselo mas.
  */
 enum class FrameResult {
     AcceptedPersisted,
@@ -247,7 +247,7 @@ class ChatMessage(
     }
 }
 
-/** Group state signed by its admin. Every membership change creates a new epoch. */
+/** Estado de grupo firmado por su admin. Cada cambio de miembros crea una epoch nueva. */
 class GroupState(
     val id: ByteArray,
     val name: String,
@@ -258,7 +258,7 @@ class GroupState(
 ) {
     val idHex: String get() = Wire.hex(id)
 
-    /** Hash of the exact signed state; group texts must carry it (phase 3). */
+    /** Hash del estado firmado exacto; los textos de grupo lo tienen que llevar (fase 3). */
     fun stateHash(): ByteArray =
         java.security.MessageDigest.getInstance("SHA-512")
             .digest(Wire.ascii("NEXUS/v3/group-state") + toBytes()).copyOf(16)
@@ -282,9 +282,9 @@ class GroupState(
         fun fromBytes(data: ByteArray): GroupState = fromBytes(data, verifyMembers = true)
 
         /**
-         * With [verifyMembers] false, member cards are parsed but their
-         * signatures are not checked yet; the caller must authorise the admin
-         * first and then verify every card (see Messenger.handleGroupUpdate).
+         * Con [verifyMembers] a false, las tarjetas de los miembros se parsean pero sus
+         * firmas todabia no se comprueban; quien llama tiene que autorizar primero al admin
+         * y luego verificar cada tarjeta (mirar Messenger.handleGroupUpdate).
          */
         internal fun fromBytes(data: ByteArray, verifyMembers: Boolean): GroupState {
             val f = Wire.split(data, maxFields = 6, maxFieldBytes = 192 * 1024)

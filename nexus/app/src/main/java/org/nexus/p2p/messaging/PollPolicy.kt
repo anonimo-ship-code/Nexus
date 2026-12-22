@@ -1,11 +1,11 @@
 package org.nexus.p2p.messaging
 
 /**
- * Relay polling cadence: jittered (5C) plus idle backoff (movil M2).
- * Active use polls every 2.5-6 s; repeated idle polls stretch towards
- * 5 min so an old phone in a pocket costs almost no battery. Any send
- * or arrival calls recordActivity() and the next wait is short again.
- * Jitter is kept at every step so the period never fingerprints us.
+ * Cada cuanto se pregunta al relay: con jitter (5C) y frenando si no hay actividad (movil M2).
+ * Si se esta usando se pregunta cada 2.5-6 s; si se pregunta y no hay nada barias veces seguidas
+ * se va estirando asta 5 min, para que un movil viejo en el bolsillo casi no gaste bateria. Si se manda
+ * o llega algo se llama a recordActivity() y la siguiente espera buelve a ser corta.
+ * El jitter se deja en todos los pasos para que el periodo no nos delate nunca.
  */
 object PollPolicy {
     const val MIN_DELAY_MS = 2_500L
@@ -16,13 +16,13 @@ object PollPolicy {
 
     fun recordActivity() { idlePolls = 0 }
 
-    /** [fraction] is a uniform random value in [0, 1). */
+    /** [fraction] es un numero aleatorio uniforme en [0, 1). */
     fun nextDelayMillis(fraction: Double): Long {
         val f = fraction.coerceIn(0.0, 0.999999)
         val idle = idlePolls
         idlePolls = (idle + 1).coerceAtMost(32)
-        // 0-2 idle polls: active cadence. Then double the ceiling each
-        // step up to IDLE_MAX_DELAY_MS.
+        // 0-2 consultas sin nada: ritmo normal. Luego se dobla el techo en cada
+        // paso asta llegar a IDLE_MAX_DELAY_MS.
         val ceiling = when {
             idle < 3 -> MAX_DELAY_MS
             idle >= 9 -> IDLE_MAX_DELAY_MS

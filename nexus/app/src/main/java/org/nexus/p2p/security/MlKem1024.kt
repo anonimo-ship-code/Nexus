@@ -12,9 +12,9 @@ import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters
 import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 
 /**
- * FIPS 203 ML-KEM-1024 adapter. It establishes a 32-byte shared secret; it
- * does not authenticate a peer and is therefore used only by the hybrid
- * session-establishment protocol.
+ * Adaptador FIPS 203 ML-KEM-1024. Establece un secreto compartido de 32 bytes; no
+ * autentica a ningun peer i por eso solo lo usa el protocolo hibrido de
+ * establecimiento de sesion.
  */
 object MlKem1024 {
     const val SHARED_SECRET_BYTES = 32

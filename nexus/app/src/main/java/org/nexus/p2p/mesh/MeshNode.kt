@@ -39,6 +39,14 @@ class MeshNode(
 ) {
     @Volatile var relaying = false
 
+    /**
+     * Fase 7F: intercambio de copias distribuidas dentro de la sesion.
+     * Recibe el payload del otro (null la primera vez) i devuelve el
+     * nuestro. Solo se usa si los dos lados lo anuncian en el HELLO; con un
+     * movil viejo la sesion es la v2 de siempre, sin tocar nada.
+     */
+    @Volatile var backupExchange: ((ByteArray?) -> ByteArray?)? = null
+
     private class Entry(val id: ByteArray, val tag: ByteArray, val blob: ByteArray, val expiresAt: Long, val hops: Int, val own: Boolean)
     /** Registro de inventario tal como se ve en el cable en v2: hashes con salt, nunca el tag/id de verdad. */
     private class Record(val tagProof: ByteArray, val ephemeralId: ByteArray, val ttlSeconds: Int, val hops: Int)
@@ -105,9 +113,13 @@ class MeshNode(
         // v1 se rechaza: aceptarlo volveria a abrir la fuga del inventario,
         // porque un atacante simplemente se presentaria como v1.
         val mySalt = ByteArray(MeshPrivacy.SALT_BYTES).also(SecureRandom()::nextBytes)
-        output.send(byteArrayOf(HELLO, VERSION, 0) + mySalt)
+        // Tercer byte del HELLO: capacidades. Bit 0 = intercambio de copias
+        // de la fase 7F. Los moviles viejos mandan 0 i lo ignoran al recibir.
+        val myCaps = if (backupExchange != null) CAP_BACKUP else 0
+        output.send(byteArrayOf(HELLO, VERSION, myCaps) + mySalt)
         val hello = receive(input, 3 + MeshPrivacy.SALT_BYTES) ?: return false
         if (hello.size < 3 + MeshPrivacy.SALT_BYTES || hello[0] != HELLO || hello[1] != VERSION) return false
+        val peerCaps = hello[2]
         val peerSalt = hello.copyOfRange(3, 3 + MeshPrivacy.SALT_BYTES)
 
         // 1. Inventario (con tope y mezclado: nada de almacen entero ni orden por edad)
@@ -181,6 +193,28 @@ class MeshNode(
                 try { deliver(blob) } catch (_: Exception) { }
             } else if (relaying && hops < MAX_HOPS && stored < MAX_STORED_PER_SESSION) {
                 if (storeRelayed(Entry(id, f[0], blob, clock() + ttl * 1000L, hops + 1, false))) stored++
+            }
+        }
+        // Fase 7F: si los dos sabemos de copias, dos rondas de intercambio
+        // despues de los blobs: resumen de tabla, trozo de entradas i sobres
+        // encolados. Con tope propio, para k una sesion no se coma la radio.
+        // Si el otro es viejo, BYE como siempre i a otra cosa.
+        val exchange = backupExchange
+        if (exchange != null && (peerCaps.toInt() and CAP_BACKUP.toInt()) != 0) {
+            val mine = try { exchange(null) } catch (_: Exception) { null }
+            output.send(byteArrayOf(BACKUP) + (mine ?: ByteArray(0)))
+            val peerFirst = receive(input, 1 + MAX_BACKUP_FRAME_BYTES)
+            if (peerFirst != null && peerFirst.isNotEmpty() && peerFirst[0] == BACKUP) {
+                val answer = try {
+                    exchange(peerFirst.copyOfRange(1, peerFirst.size))
+                } catch (_: Exception) { null }
+                output.send(byteArrayOf(BACKUP) + (answer ?: ByteArray(0)))
+                val peerSecond = receive(input, 1 + MAX_BACKUP_FRAME_BYTES)
+                if (peerSecond != null && peerSecond.isNotEmpty() && peerSecond[0] == BACKUP) {
+                    try {
+                        exchange(peerSecond.copyOfRange(1, peerSecond.size))
+                    } catch (_: Exception) { }
+                }
             }
         }
         output.send(byteArrayOf(BYE))
@@ -257,6 +291,9 @@ class MeshNode(
         private const val WANT: Byte = 3
         private const val BLOBS: Byte = 4
         private const val BYE: Byte = 5
+        private const val BACKUP: Byte = 6
+        private const val CAP_BACKUP: Byte = 1
+        private const val MAX_BACKUP_FRAME_BYTES = 1024 * 1024
 
         fun idOf(tag: ByteArray, blob: ByteArray): ByteArray =
             MessageDigest.getInstance("SHA-256").run { update(tag); digest(blob).copyOf(8) }

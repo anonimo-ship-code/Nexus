@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: CC0-1.0
- * Ed25519 written from RFC 8032 for Nexus Desktop Lite; no third-party
- * code. Points use extended twisted-Edwards coordinates (a = -1):
- * the addition/doubling formulas are the standard complete formulas for
- * this curve shape, evaluated with the field arithmetic in fe25519.c.
- * Scalar arithmetic modulo the group order L is a fixed-iteration
- * bitwise reduction. Verification is strict (see crypto.h): canonical
- * encodings only, S < L, and small-order A/R rejected. Base point
- * coordinates were computed from By = 4/5 and the curve equation. */
+ * Ed25519 echo desde RFC 8032 para Nexus Desktop Lite; nada de codigo
+ * de terceros. Los puntos usan coordenadas twisted-Edwards estendidas
+ * (a = -1): las formulas de suma/doblar son las formulas completas de
+ * siempre para esta forma de curva, calculadas con la aritmetica de
+ * campo de fe25519.c. La aritmetica de escalares modulo el orden del
+ * grupo L es una reduccion bit a bit con iteraciones fijas. La
+ * verificacion es estricta (ver crypto.h): solo codificaciones
+ * canonicas, S < L, i A/R small-order rechazados. Las coordenadas del
+ * punto base se calcularon desde By = 4/5 i la ecuacion de la curva. */
 #include "nexus_lite/crypto.h"
 
 #include "fe25519.h"
@@ -17,7 +18,7 @@ typedef struct {
     nl_fe x, y, z, t;
 } nl_point;
 
-/* Group order L = 2^252 + 27742317777372353535851937790883648493. */
+/* Orden del grupo L = 2^252 + 27742317777372353535851937790883648493. */
 static const uint8_t NL_L_BYTES[32] = {
     0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
     0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
@@ -30,9 +31,9 @@ static const nl_fe NL_BX = {{0x8f25d51au, 0xc9562d60u, 0x9525a7b2u, 0x692cc760u,
 static const nl_fe NL_BY = {{0x66666658u, 0x66666666u, 0x66666666u, 0x66666666u,
                              0x66666666u, 0x66666666u, 0x66666666u, 0x66666666u}};
 
-/* ---- scalars modulo L ------------------------------------------------- */
+/* ---- escalares modulo L ---------------------------------------------- */
 
-/* out = in mod L, in is 64 little-endian bytes. Fixed 512 iterations. */
+/* out = in mod L, in son 64 bytes little-endian. 512 iteraciones fijas. */
 static void sc_reduce64(uint8_t out[32], const uint8_t in[64]) {
     uint32_t rem[8];
     uint32_t l_limb[8];
@@ -53,7 +54,7 @@ static void sc_reduce64(uint8_t out[32], const uint8_t in[64]) {
             rem[j] = (rem[j] << 1) | carry;
             carry = next_carry;
         }
-        /* rem < 2L here, so one conditional subtraction restores rem < L. */
+        /* aki rem < 2L, asi ke con una resta condicional vuelve a ser rem < L. */
         for (j = 0; j < 8; j++) {
             uint64_t cur = (uint64_t)rem[j] - l_limb[j] - borrow;
             diff[j] = (uint32_t)cur;
@@ -90,8 +91,9 @@ static int sc_lt_l(const uint8_t s[32]) {
     return (int)borrow;
 }
 
-/* out = a * b mod L for 32-byte little-endian a, b (a may be the clamped
- * secret scalar, up to 2^255; the 512-bit product is reduced exactly). */
+/* out = a * b mod L para a, b de 32 bytes little-endian (a puede ser
+ * el escalar secreto con clamp, asta 2^255; el producto de 512 bits se
+ * reduce esacto). */
 static void sc_mulmod(uint8_t out[32], const uint8_t a[32], const uint8_t b[32]) {
     uint32_t x[16], y[16];
     uint64_t acc[32];
@@ -121,7 +123,7 @@ static void sc_mulmod(uint8_t out[32], const uint8_t a[32], const uint8_t b[32])
     nl_wipe(product, sizeof(product));
 }
 
-/* out = a + b mod L, with a, b < L. */
+/* out = a + b mod L, con a, b < L. */
 static void sc_addmod(uint8_t out[32], const uint8_t a[32], const uint8_t b[32]) {
     uint32_t sum[8], diff[8];
     uint64_t carry = 0, borrow = 0;
@@ -157,7 +159,7 @@ static void sc_addmod(uint8_t out[32], const uint8_t a[32], const uint8_t b[32])
     nl_wipe(diff, sizeof(diff));
 }
 
-/* ---- points ------------------------------------------------------------ */
+/* ---- puntos ----------------------------------------------------------- */
 
 static void point_identity(nl_point *p) {
     nl_fe_zero(&p->x);
@@ -225,8 +227,9 @@ static void point_double(nl_point *r, const nl_point *p) {
     nl_wipe(&tmp, sizeof(tmp));
 }
 
-/* r = scalar * p, scalar 32 little-endian bytes. Always-add with masked
- * selection, so the operation sequence does not depend on scalar bits. */
+/* r = scalar * p, scalar de 32 bytes little-endian. Siempre se suma i
+ * se elige con mascara, asi la secuencia de operaciones no depende de
+ * los bits del escalar. */
 static void point_scalarmult(nl_point *r, const uint8_t scalar[32],
                              const nl_point *p) {
     nl_point result, tmp;
@@ -258,8 +261,9 @@ static void point_encode(uint8_t out[32], const nl_point *p) {
     nl_wipe(&y, sizeof(y));
 }
 
-/* Decode a canonical encoding. Returns 1 on success, 0 if invalid:
- * y >= p, no square root (not on the curve), or x == 0 with sign bit 1. */
+/* Decodifica una codificacion canonica. Debuelve 1 si va bien i 0 si
+ * no vale: y >= p, no ay raiz cuadrada (no esta en la curva), o x == 0
+ * con el bit de signo a 1. */
 static int point_decode(nl_point *p, const uint8_t in[32]) {
     uint8_t y_bytes[32];
     uint32_t sign = (uint32_t)(in[31] >> 7);
@@ -285,7 +289,7 @@ static int point_decode(nl_point *p, const uint8_t in[32]) {
     nl_fe_mul(&tmp, &u, &v7);
     nl_fe_pow_p58(&tmp, &tmp);         /* (u v^7)^((p-5)/8) */
     nl_fe_mul(&x, &u, &v3);
-    nl_fe_mul(&x, &x, &tmp);           /* candidate x */
+    nl_fe_mul(&x, &x, &tmp);           /* x candidato */
     nl_fe_sqr(&tmp, &x);
     nl_fe_mul(&tmp, &v, &tmp);         /* v x^2 */
     eq_u = nl_fe_equal(&tmp, &u);
@@ -315,7 +319,7 @@ static int point_decode(nl_point *p, const uint8_t in[32]) {
     return valid;
 }
 
-/* 1 if [8]p is the identity, i.e. p has small order (dividing 8). */
+/* 1 si [8]p es la identidad, osea ke p tiene orden pequeño (divide a 8). */
 static int point_is_small_order(const nl_point *p) {
     nl_point q = *p;
     int result;
@@ -341,9 +345,9 @@ static int point_equal(const nl_point *p, const nl_point *q) {
     return eq_x & eq_y;
 }
 
-/* ---- public API -------------------------------------------------------- */
+/* ---- API publica ------------------------------------------------------- */
 
-/* Expand the seed: clamped scalar a and nonce prefix, per RFC 8032. */
+/* Estiende la seed: escalar a con clamp i prefijo de nonce, segun RFC 8032. */
 static void expand_seed(uint8_t a[32], uint8_t prefix[32],
                         const uint8_t seed[NL_ED25519_SEED_BYTES]) {
     uint8_t h[NL_SHA512_BYTES];
@@ -401,7 +405,7 @@ nl_status nl_ed25519_sign(uint8_t signature[NL_ED25519_SIGNATURE_BYTES],
     nl_sha512_final(&ctx, hash);
     sc_reduce64(r, hash);
     point_scalarmult(&point_r, r, &base);
-    point_encode(signature, &point_r); /* R in signature[0..32) */
+    point_encode(signature, &point_r); /* R en signature[0..32) */
 
     /* k = H(R || A || M) mod L, S = r + k*a mod L */
     nl_sha512_init(&ctx);

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: CC0-1.0
- * GF(2^255-19) arithmetic written from RFC 7748 / RFC 8032 definitions
- * for Nexus Desktop Lite; no third-party code.
- * Constants: d = -121665 * inv(121666) mod p, 2d, and sqrt(-1) were
- * computed from those formulas with exact integer arithmetic. */
+ * Aritmetica GF(2^255-19) echa desde las definiciones de RFC 7748 /
+ * RFC 8032 para Nexus Desktop Lite; nada de codigo de terceros.
+ * Constantes: d = -121665 * inv(121666) mod p, 2d i sqrt(-1) se
+ * calcularon desde esas formulas con aritmetica entera esacta. */
 #include "fe25519.h"
 
 #include "nexus_lite/crypto.h"
@@ -51,7 +51,7 @@ void nl_fe_store(uint8_t out[32], const nl_fe *a) {
     }
 }
 
-/* Subtract p if r >= p. r must be < 2p (or < 2^255 for reduce_once). */
+/* Resta p si r >= p. r tiene ke ser < 2p (o < 2^255 para reduce_once). */
 static void fe_cond_sub_p(nl_fe *r) {
     uint32_t diff[8];
     uint64_t borrow = 0;
@@ -60,9 +60,9 @@ static void fe_cond_sub_p(nl_fe *r) {
     for (i = 0; i < 8; i++) {
         uint64_t cur = (uint64_t)r->v[i] - NL_P_LIMBS[i] - borrow;
         diff[i] = (uint32_t)cur;
-        borrow = (cur >> 63) & 1u; /* underflow wraps to a huge value */
+        borrow = (cur >> 63) & 1u; /* el underflow da la vuelta a un valor enorme */
     }
-    mask = (uint32_t)borrow - 1u; /* borrow 0 -> all ones (take diff) */
+    mask = (uint32_t)borrow - 1u; /* borrow 0 -> todo unos (se coje diff) */
     for (i = 0; i < 8; i++) r->v[i] = (diff[i] & mask) | (r->v[i] & ~mask);
     nl_wipe(diff, sizeof(diff));
 }
@@ -76,7 +76,7 @@ int nl_fe_lt_p(const nl_fe *a) {
         uint64_t cur = (uint64_t)a->v[i] - NL_P_LIMBS[i] - borrow;
         borrow = (cur >> 63) & 1u;
     }
-    return (int)borrow; /* borrow out means a < p */
+    return (int)borrow; /* si sale borrow es ke a < p */
 }
 
 void nl_fe_add(nl_fe *r, const nl_fe *a, const nl_fe *b) {
@@ -87,7 +87,7 @@ void nl_fe_add(nl_fe *r, const nl_fe *a, const nl_fe *b) {
         r->v[i] = (uint32_t)cur;
         carry = cur >> 32;
     }
-    /* a, b < p so the sum is < 2p and fits in 256 bits. */
+    /* a, b < p asi ke la suma es < 2p i cabe en 256 bits. */
     fe_cond_sub_p(r);
 }
 
@@ -108,7 +108,7 @@ void nl_fe_sub(nl_fe *r, const nl_fe *a, const nl_fe *b) {
         sum[i] = (uint32_t)cur;
         carry = cur >> 32;
     }
-    mask = 0u - (uint32_t)borrow; /* borrow -> take diff + p */
+    mask = 0u - (uint32_t)borrow; /* borrow -> se coje diff + p */
     for (i = 0; i < 8; i++) r->v[i] = (sum[i] & mask) | (diff[i] & ~mask);
     nl_wipe(diff, sizeof(diff));
     nl_wipe(sum, sizeof(sum));
@@ -135,9 +135,9 @@ void nl_fe_neg(nl_fe *r, const nl_fe *a) {
     nl_fe p;
     uint32_t zero_mask;
     int i;
-    zero_mask = 0u - (uint32_t)nl_fe_is_zero(a); /* before r may alias a */
+    zero_mask = 0u - (uint32_t)nl_fe_is_zero(a); /* antes de ke r pueda ser el mismo ke a */
     memcpy(p.v, NL_P_LIMBS, sizeof(p.v));
-    nl_fe_sub(r, &p, a); /* p - a, in 1..p; equals p when a == 0 */
+    nl_fe_sub(r, &p, a); /* p - a, en 1..p; vale p cuando a == 0 */
     for (i = 0; i < 8; i++) r->v[i] &= ~zero_mask;
     nl_wipe(&p, sizeof(p));
 }
@@ -173,22 +173,25 @@ void nl_fe_mul(nl_fe *r, const nl_fe *a, const nl_fe *b) {
     for (i = 0; i < 16; i++)
         for (j = 0; j < 16; j++)
             acc[i + j] += (uint64_t)x[i] * (uint64_t)y[j];
-    /* Normalise to 16-bit limbs. Column sums stay below 2^37, so every
-     * intermediate fits comfortably in 64 bits on a 32-bit target too. */
+    /* Normaliza a limbs de 16 bits. Las sumas de columna se kedan por
+     * debajo de 2^37, asi ke todos los intermedios caben de sobra en 64
+     * bits tambien en un target de 32 bits. */
     for (k = 0; k < 32; k++) {
         uint64_t carry = acc[k] >> 16;
         acc[k] &= 0xffffu;
         acc[k + 1] += carry;
     }
-    /* Fold using 2^256 == 38 (mod p), hence 2^512 == 38^2. The product
-     * of two reduced elements is < 2^510, so acc[32] is in fact 0; the
-     * term is kept so the reduction is correct for any 512-bit input
-     * the normalisation above can produce. */
+    /* Se pliega usando 2^256 == 38 (mod p), i por eso 2^512 == 38^2. El
+     * producto de dos elementos reducidos es < 2^510, asi ke acc[32] en
+     * realidad es 0; el termino se deja para ke la reduccion salga bien
+     * con cualkier entrada de 512 bits ke pueda sacar la normalizacion
+     * de arriba. */
     for (k = 0; k < 16; k++) res[k] = acc[k] + 38u * acc[k + 16];
     res[0] += 38u * 38u * acc[32];
-    /* Carry-normalise and fold the overflow past 2^256 back in as
-     * carry*38. The value is < 11 * 2^256 before the first fold, so a
-     * fixed three iterations always reach a value < 2^256 + 418. */
+    /* Normaliza los acarreos i pliega lo ke se pasa de 2^256 metiendolo
+     * otra vez como carry*38. El valor es < 11 * 2^256 antes del primer
+     * pliegue, asi ke tres iteraciones fijas siempre yegan a un valor
+     * < 2^256 + 418. */
     for (iter = 0; iter < 3; iter++) {
         uint64_t carry = 0;
         for (k = 0; k < 16; k++) {
@@ -201,8 +204,8 @@ void nl_fe_mul(nl_fe *r, const nl_fe *a, const nl_fe *b) {
     }
     for (i = 0; i < 8; i++)
         r->v[i] = limb16[2 * i] | (limb16[2 * i + 1] << 16);
-    /* Value < 2^256 + 418 and congruent to a*b; two conditional
-     * subtractions of p always land in [0, p). */
+    /* Valor < 2^256 + 418 i congruente con a*b; dos restas condicionales
+     * de p siempre lo dejan en [0, p). */
     fe_cond_sub_p(r);
     fe_cond_sub_p(r);
 

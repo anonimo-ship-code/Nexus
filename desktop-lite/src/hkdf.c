@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: CC0-1.0
- * HMAC-SHA512 (RFC 2104) and HKDF-SHA512 (RFC 5869) written from the RFCs
- * for Nexus Desktop Lite; no third-party code. No allocation: the expand
- * loop streams T(i-1) || info || counter through the hash context. */
+ * HMAC-SHA512 (RFC 2104) i HKDF-SHA512 (RFC 5869) echos desde los RFC
+ * para Nexus Desktop Lite; nada de codigo de terceros. Sin asignacion:
+ * el bucle de expand va pasando T(i-1) || info || counter por el
+ * contexto del hash. */
 #include "nexus_lite/crypto.h"
 
 #include <string.h>
 
-/* HMAC over up to three segments; any segment may be NULL when its
- * length is 0. Key handling follows RFC 2104 (hash long keys first). */
+/* HMAC sobre asta tres segmentos; cualkier segmento puede ser NULL
+ * cuando su longitud es 0. La clave se trata segun RFC 2104 (las
+ * claves largas se hashean primero). */
 static void hmac_sha512_segments(uint8_t out[NL_SHA512_BYTES],
                                  const uint8_t *key, size_t key_len,
                                  const uint8_t *seg1, size_t seg1_len,
@@ -21,7 +23,7 @@ static void hmac_sha512_segments(uint8_t out[NL_SHA512_BYTES],
 
     memset(key_block, 0, sizeof(key_block));
     if (key_len > NL_SHA512_BLOCK_BYTES) {
-        (void)nl_sha512(key_block, key, key_len); /* writes 64, rest stays 0 */
+        (void)nl_sha512(key_block, key, key_len); /* escribe 64, el resto se keda a 0 */
     } else if (key_len > 0) {
         memcpy(key_block, key, key_len);
     }
@@ -74,9 +76,9 @@ nl_status nl_hkdf_sha512(uint8_t *out, size_t out_len,
         return NL_ERR_INVALID;
     }
 
-    /* Extract: PRK = HMAC(salt, IKM); absent salt = HashLen zeros, which
-     * matches both RFC 5869 and Hkdf.kt passing a null salt to Bouncy
-     * Castle when the caller's salt is empty. */
+    /* Extract: PRK = HMAC(salt, IKM); si no ay salt = HashLen ceros, ke
+     * es lo mismo ke hace RFC 5869 i lo ke hace Hkdf.kt cuando pasa un
+     * salt nulo a Bouncy Castle si el salt del ke llama esta vacio. */
     if (salt_len == 0) {
         memset(zero_salt, 0, sizeof(zero_salt));
         salt = zero_salt;
@@ -84,7 +86,7 @@ nl_status nl_hkdf_sha512(uint8_t *out, size_t out_len,
     }
     hmac_sha512_segments(prk, salt, salt_len, ikm, ikm_len, NULL, 0, NULL, 0);
 
-    /* Expand: T(i) = HMAC(PRK, T(i-1) || info || byte(i)), T(0) empty. */
+    /* Expand: T(i) = HMAC(PRK, T(i-1) || info || byte(i)), T(0) vacio. */
     memset(t, 0, sizeof(t));
     while (done < out_len) {
         uint8_t counter_byte = (uint8_t)counter;

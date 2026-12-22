@@ -1,21 +1,24 @@
-/* Kalyna-512/512 + KGCM for Nexus Desktop Lite (see crypto.h contract).
+/* Kalyna-512/512 + KGCM para Nexus Desktop Lite (ver el contrato en crypto.h).
  *
- * Written for this project in C11 from the DSTU 7624 construction as used
- * by Bouncy Castle's DSTU7624Engine(512) + KGCMBlockCipher + KCTRBlockCipher
- * (bcgit/bc-java, main branch, core/src/main/java/org/bouncycastle/crypto/
+ * Echo para este proyecto en C11 desde la construccion DSTU 7624 tal
+ * cual la usa Bouncy Castle con DSTU7624Engine(512) + KGCMBlockCipher +
+ * KCTRBlockCipher (bcgit/bc-java, main branch,
+ * core/src/main/java/org/bouncycastle/crypto/
  * {engines/DSTU7624Engine.java, modes/KGCMBlockCipher.java,
- * modes/KCTRBlockCipher.java, modes/kgcm/KGCMUtil_512.java}), because byte
- * compatibility with the Android/Kotlin side is the whole point. The
- * algorithm structure (18 rounds, key schedule, KCTR counter derivation,
- * GHASH-512 with the length block folded in before a final block-cipher
- * call) follows that reference; the C code itself is an independent
- * implementation, not a line-by-line translation.
+ * modes/KCTRBlockCipher.java, modes/kgcm/KGCMUtil_512.java}), por que
+ * lo importante de todo es ke sea compatible byte a byte con el lado
+ * Android/Kotlin. La estructura del algoritmo (18 rondas, key schedule,
+ * como se saca el contador KCTR, GHASH-512 con el bloque de longitudes
+ * plegado antes de una ultima llamada al cifrador de bloque) sigue esa
+ * referencia; el codigo C en si es una implementacion independiente, no
+ * una traduccion linea a linea.
  *
- * The four 8-bit S-boxes below are constants of the DSTU 7624 standard,
- * reproduced from DSTU7624Engine.java. Only the forward S-boxes are needed:
- * KGCM/KCTR use the block cipher in the encrypt direction only (CTR
- * keystream, GHASH key H = E_K(0), tag = E_K(...)), so no inverse S-box,
- * inverse ShiftRows or inverse MixColumns is compiled in.
+ * Las cuatro S-boxes de 8 bits de abajo son constantes del estandar
+ * DSTU 7624, reproducidas desde DSTU7624Engine.java. Solo hacen falta
+ * las S-boxes de ida: KGCM/KCTR usan el cifrador de bloque solo en
+ * direccion de cifrar (keystream CTR, clave GHASH H = E_K(0),
+ * tag = E_K(...)), asi ke no se compila ninguna S-box inversa, ni
+ * ShiftRows inverso ni MixColumns inverso.
  *
  * Bouncy Castle licence (MIT), covering the reproduced constants:
  *   MIT License (https://opensource.org/licenses/MIT)
@@ -39,39 +42,48 @@
  *   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  * The rest of this file is CC0-1.0, like the surrounding project.
  *
- * Construction summary (all multi-byte words little-endian):
- *  - Block cipher: state is 8 columns x 8 rows; word i is column i, byte j
- *    of a word is row j. Round = SubBytes (row r uses S-box r mod 4),
- *    ShiftRows (row r rotated right by r columns), MixColumns (MDS
- *    circulant (01 01 05 01 08 06 07 04) over GF(2^8)/0x11d per column).
- *    E_K: add RK0, 18 rounds with XOR of RK1..RK17 between them, add RK18
- *    (additions are mod 2^64 per word).
- *  - Key schedule (512-bit key = block size): a temporary key KT is made
- *    from the state (17,0,...,0) by add-key / round / xor-key / round /
- *    add-key / round. Even round keys RK0,RK2,...,RK18 repeat
- *    add-(KT+tmv) / round / xor-(KT+tmv) / round / add-(KT+tmv) over the
- *    key words rotated left by one word each step, with
- *    tmv = 0x0001000100010001 << (round/2). Odd round keys are the previous
- *    even key rotated left by 19 bytes as a flat 64-byte string.
- *  - KCTR: counter block starts at E_K(nonce); before each block it is
- *    incremented as a little-endian 512-bit integer (byte 0 first), and
- *    the keystream block is E_K(counter). Note this is not nonce||counter.
- *  - KGCM tag: H = E_K(0^64); GHASH over AAD blocks then ciphertext blocks
- *    in GF(2^512) with polynomial x^512 + x^8 + x^5 + x^2 + 1 (little-
- *    endian bit order); then the accumulator is XORed with
- *    (aad_bits) in word 0 and (ciphertext_bits) in word 4 -- no further
- *    GHASH multiplication -- and the tag is E_K of that block.
- *  - Framing (Nexus): BE32(plaintext_len) || plaintext || zero padding to
- *    a 64-byte multiple; AAD length a multiple of 64; plaintext <= 16 MiB;
- *    output is ciphertext || 64-byte tag. The key is single-use.
+ * Resumen de la construccion (todas las palabras de varios bytes en
+ * little-endian):
+ *  - Cifrador de bloque: el estado es 8 columnas x 8 filas; la palabra
+ *    i es la columna i, el byte j de una palabra es la fila j. Ronda =
+ *    SubBytes (la fila r usa la S-box r mod 4), ShiftRows (la fila r
+ *    rotada a la derecha r columnas), MixColumns (circulante MDS
+ *    (01 01 05 01 08 06 07 04) sobre GF(2^8)/0x11d por columna).
+ *    E_K: suma RK0, 18 rondas con XOR de RK1..RK17 entre ellas, suma
+ *    RK18 (las sumas son mod 2^64 por palabra).
+ *  - Key schedule (clave de 512 bits = tamaño de bloque): se hace una
+ *    clave temporal KT desde el estado (17,0,...,0) con add-key /
+ *    ronda / xor-key / ronda / add-key / ronda. Las claves de ronda
+ *    pares RK0,RK2,...,RK18 repiten add-(KT+tmv) / ronda /
+ *    xor-(KT+tmv) / ronda / add-(KT+tmv) sobre las palabras de la
+ *    clave rotadas a la izquierda una palabra en cada paso, con
+ *    tmv = 0x0001000100010001 << (round/2). Las claves de ronda
+ *    impares son la clave par anterior rotada a la izquierda 19 bytes
+ *    como una cadena plana de 64 bytes.
+ *  - KCTR: el bloque contador empieza en E_K(nonce); antes de cada
+ *    bloque se incrementa como un entero little-endian de 512 bits (el
+ *    byte 0 primero), i el bloque de keystream es E_K(counter). Ojo ke
+ *    esto no es nonce||counter.
+ *  - Tag KGCM: H = E_K(0^64); GHASH sobre los bloques de AAD i despues
+ *    los de ciphertext en GF(2^512) con el polinomio
+ *    x^512 + x^8 + x^5 + x^2 + 1 (orden de bits little-endian); luego
+ *    al acumulador se le hace XOR con (aad_bits) en la palabra 0 i con
+ *    (ciphertext_bits) en la palabra 4 -- sin otra multiplicacion
+ *    GHASH -- i el tag es E_K de ese bloque.
+ *  - Framing (Nexus): BE32(plaintext_len) || plaintext || padding de
+ *    ceros asta multiplo de 64 bytes; longitud del AAD multiplo de 64;
+ *    plaintext <= 16 MiB; la salida es ciphertext || tag de 64 bytes.
+ *    La clave es de un solo uso.
  *
- * Properties: no allocation, no globals, fixed-size stack buffers only
- * (context ~2.3 KiB), plaintext/ciphertext processed one 64-byte block at
- * a time directly into/out of the caller's buffer, secrets wiped before
- * return, tag compared in constant time, and on authentication failure
- * the output area is zeroed and NL_ERR_AUTH returned. S-box and GHASH
- * table lookups are indexed by secret data, so this is not constant-time
- * against cache timing (same caveat as table-based Bouncy Castle).
+ * Propiedades: sin asignacion, sin globales, solo buffers de pila de
+ * tamaño fijo (contexto ~2.3 KiB), plaintext/ciphertext se procesan de
+ * un bloque de 64 bytes cada vez directamente dentro/fuera del buffer
+ * del ke llama, los secretos se borran antes de volver, el tag se
+ * compara en tiempo constante, i si la autenticacion falla la zona de
+ * salida se pone a cero i se debuelve NL_ERR_AUTH. Las busquedas en
+ * las tablas S-box i GHASH van indexadas por datos secretos, asi ke
+ * esto no es tiempo constante contra cache timing (el mismo aviso ke
+ * el Bouncy Castle basado en tablas).
  */
 #include "nexus_lite/crypto.h"
 
@@ -85,7 +97,7 @@ typedef struct {
     uint64_t htab[16][KALYNA_WORDS]; /* GHASH: htab[i] = i(x) * H */
 } kalyna_ctx;
 
-/* DSTU 7624 S-boxes (see provenance/licence note above). */
+/* S-boxes DSTU 7624 (ver la nota de procedencia/licencia de arriba). */
 static const uint8_t kalyna_sbox[4][256] = {
     {
     0xa8, 0x43, 0x5f, 0x06, 0x6b, 0x75, 0x6c, 0x59, 0x71, 0xdf, 0x87, 0x95, 0x17, 0xf0, 0xd8, 0x09,
@@ -190,7 +202,7 @@ static void store_block(uint8_t *out, const uint64_t w[KALYNA_WORDS])
     for (i = 0; i < KALYNA_WORDS; i++) store64_le(out + 8 * i, w[i]);
 }
 
-/* ---- one round: SubBytes, ShiftRows, MixColumns ---------------------- */
+/* ---- una ronda: SubBytes, ShiftRows, MixColumns ---------------------- */
 
 static void sub_bytes(uint64_t w[KALYNA_WORDS])
 {
@@ -203,11 +215,13 @@ static void sub_bytes(uint64_t w[KALYNA_WORDS])
     }
 }
 
-/* Swap the masked byte lanes of two columns. The three stages below are a
- * swap network for the row rotation dest[col][row] = src[col-row][row]:
- * stage 1 exchanges row groups between columns 4 apart, stage 2 between
- * columns 2 apart, stage 3 between adjacent columns; the masks select,
- * per column pair, the rows whose destination column flips at that stage. */
+/* Intercambia los carriles de byte enmascarados de dos columnas. Las
+ * tres etapas de abajo son una red de intercambios para la rotacion de
+ * filas dest[col][row] = src[col-row][row]: la etapa 1 intercambia
+ * grupos de filas entre columnas separadas 4, la etapa 2 entre
+ * columnas separadas 2, la etapa 3 entre columnas pegadas; las
+ * mascaras eligen, por cada par de columnas, las filas cuya columna de
+ * destino cambia en esa etapa. */
 static void swap_masked(uint64_t *a, uint64_t *b, uint64_t mask)
 {
     uint64_t d = (*a ^ *b) & mask;
@@ -231,7 +245,7 @@ static void shift_rows(uint64_t w[KALYNA_WORDS])
     swap_masked(&w[6], &w[7], UINT64_C(0xff00ff00ff00ff00));
 }
 
-/* Multiply all 8 bytes of a column by x in GF(2^8) mod x^8+x^4+x^3+x^2+1. */
+/* Multiplica los 8 bytes de una columna por x en GF(2^8) mod x^8+x^4+x^3+x^2+1. */
 static uint64_t mul_x_bytes(uint64_t v)
 {
     return ((v & UINT64_C(0x7f7f7f7f7f7f7f7f)) << 1) ^
@@ -243,11 +257,12 @@ static uint64_t rotr64(uint64_t v, int n)
     return (v >> n) | (v << (64 - n));
 }
 
-/* MDS circulant (01,01,05,01,08,06,07,04): output byte j is
- * sum_k coef[k] * v[(j+k) mod 8]. With x1 = 2*v, x2 = 4*v, x3 = 8*v
- * (byte-parallel), the per-coefficient products are
- * m = (v, v, v^x2, v, x3, x1^x2, v^x1^x2, x2), and rotating m[k] right by
- * k bytes brings the byte needed at each output position into place. */
+/* Circulante MDS (01,01,05,01,08,06,07,04): el byte de salida j es
+ * sum_k coef[k] * v[(j+k) mod 8]. Con x1 = 2*v, x2 = 4*v, x3 = 8*v
+ * (en paralelo por bytes), los productos por coeficiente son
+ * m = (v, v, v^x2, v, x3, x1^x2, v^x1^x2, x2), i rotar m[k] a la
+ * derecha k bytes pone en su sitio el byte ke hace falta en cada
+ * posicion de salida. */
 static uint64_t mix_column(uint64_t v)
 {
     uint64_t x1 = mul_x_bytes(v);
@@ -266,7 +281,7 @@ static void round_transform(uint64_t w[KALYNA_WORDS])
     for (i = 0; i < KALYNA_WORDS; i++) w[i] = mix_column(w[i]);
 }
 
-/* ---- key schedule and block encryption -------------------------------- */
+/* ---- key schedule i cifrado de bloque --------------------------------- */
 
 static void add_words(uint64_t w[KALYNA_WORDS], const uint64_t k[KALYNA_WORDS])
 {
@@ -289,9 +304,9 @@ static void key_schedule(kalyna_ctx *ctx, const uint8_t key[NL_KALYNA_KEY_BYTES]
 
     load_block(kw, key);
 
-    /* Temporary key KT from the constant state (words+words+1, 0, ..., 0);
-     * key and block are both 512 bits, so both halves of the schedule use
-     * the same key words. */
+    /* Clave temporal KT desde el estado constante (words+words+1, 0, ...,
+     * 0); la clave i el bloque son los dos de 512 bits, asi ke las dos
+     * mitades del schedule usan las mismas palabras de clave. */
     for (i = 0; i < KALYNA_WORDS; i++) st[i] = 0;
     st[0] = KALYNA_WORDS + KALYNA_WORDS + 1;
     add_words(st, kw);
@@ -302,7 +317,7 @@ static void key_schedule(kalyna_ctx *ctx, const uint8_t key[NL_KALYNA_KEY_BYTES]
     round_transform(st);
     for (i = 0; i < KALYNA_WORDS; i++) kt[i] = st[i];
 
-    /* Even round keys. */
+    /* Claves de ronda pares. */
     for (i = 0; i < KALYNA_WORDS; i++) init[i] = kw[i];
     for (round = 0; round <= KALYNA_ROUNDS; round += 2) {
         uint64_t first;
@@ -320,9 +335,10 @@ static void key_schedule(kalyna_ctx *ctx, const uint8_t key[NL_KALYNA_KEY_BYTES]
         init[KALYNA_WORDS - 1] = first;
     }
 
-    /* Odd round keys: previous even key rotated left by 19 bytes as a flat
-     * little-endian byte string, i.e. word i takes bytes 3..7 of word
-     * i+2 followed by bytes 0..2 of word i+3 (indices mod 8). */
+    /* Claves de ronda impares: la clave par anterior rotada a la
+     * izquierda 19 bytes como cadena plana de bytes little-endian, osea
+     * ke la palabra i coje los bytes 3..7 de la palabra i+2 seguidos de
+     * los bytes 0..2 de la palabra i+3 (indices mod 8). */
     for (round = 1; round < KALYNA_ROUNDS; round += 2) {
         for (i = 0; i < KALYNA_WORDS; i++) {
             ctx->rk[round][i] = (ctx->rk[round - 1][(i + 2) & 7] >> 24) |
@@ -337,7 +353,7 @@ static void key_schedule(kalyna_ctx *ctx, const uint8_t key[NL_KALYNA_KEY_BYTES]
     nl_wipe(trk, sizeof(trk));
 }
 
-/* Encrypt one block. in and out may alias. */
+/* Cifra un bloque. in i out pueden ser el mismo buffer. */
 static void encrypt_block(const kalyna_ctx *ctx, const uint8_t *in, uint8_t *out)
 {
     uint64_t st[KALYNA_WORDS];
@@ -354,17 +370,18 @@ static void encrypt_block(const kalyna_ctx *ctx, const uint8_t *in, uint8_t *out
 }
 
 /* ---- GHASH-512 --------------------------------------------------------- */
-/* Field GF(2^512), polynomial x^512 + x^8 + x^5 + x^2 + 1, elements as
- * little-endian words (bit i of the flat string is the x^i coefficient).
- * Multiplication by H uses a 4-bit window table built per key: 1 KiB of
- * stack, no allocation, and the per-block cost is 128 shift-and-xor steps. */
+/* Campo GF(2^512), polinomio x^512 + x^8 + x^5 + x^2 + 1, elementos
+ * como palabras little-endian (el bit i de la cadena plana es el
+ * coeficiente x^i). La multiplicacion por H usa una tabla de ventana
+ * de 4 bits echa por cada clave: 1 KiB de pila, sin asignacion, i el
+ * coste por bloque es de 128 pasos de desplazamiento i xor. */
 
 static void gf_mul_x(uint64_t w[KALYNA_WORDS])
 {
     uint64_t carry = w[7] >> 63;
     int i;
     for (i = 7; i > 0; i--) w[i] = (w[i] << 1) | (w[i - 1] >> 63);
-    /* x^512 reduces to x^8 + x^5 + x^2 + 1 = 0x125. */
+    /* x^512 se reduce a x^8 + x^5 + x^2 + 1 = 0x125. */
     w[0] = (w[0] << 1) ^ (carry ? UINT64_C(0x125) : 0);
 }
 
@@ -397,7 +414,7 @@ static void ghash_init(kalyna_ctx *ctx)
     nl_wipe(h, sizeof(h));
 }
 
-/* b = (b xor block) * H, one full 64-byte block. */
+/* b = (b xor block) * H, un bloque entero de 64 bytes. */
 static void ghash_block(const kalyna_ctx *ctx, uint64_t b[KALYNA_WORDS],
                         const uint8_t *block)
 {
@@ -414,9 +431,10 @@ static void ghash_block(const kalyna_ctx *ctx, uint64_t b[KALYNA_WORDS],
     nl_wipe(r, sizeof(r));
 }
 
-/* Tag over AAD (multiple of 64) and ciphertext (multiple of 64 here; the
- * Nexus framing guarantees both). Lengths are folded in as bit counts in
- * words 0 and 4 with no extra GHASH step, then E_K is applied. */
+/* Tag sobre AAD (multiplo de 64) i ciphertext (aki multiplo de 64; el
+ * framing de Nexus garantiza los dos). Las longitudes se pliegan como
+ * conteos de bits en las palabras 0 i 4 sin paso GHASH extra, i luego
+ * se aplica E_K. */
 static void kgcm_tag(const kalyna_ctx *ctx, const uint8_t *aad, size_t aad_len,
                      const uint8_t *ct, size_t ct_len,
                      uint8_t tag[NL_KALYNA_TAG_BYTES])
@@ -437,8 +455,9 @@ static void kgcm_tag(const kalyna_ctx *ctx, const uint8_t *aad, size_t aad_len,
 }
 
 /* ---- KCTR -------------------------------------------------------------- */
-/* Counter block starts at E_K(nonce) and is incremented little-endian
- * (byte 0 first, carry propagating) before each keystream block. */
+/* El bloque contador empieza en E_K(nonce) i se incrementa en
+ * little-endian (byte 0 primero, el acarreo se propaga) antes de cada
+ * bloque de keystream. */
 
 typedef struct {
     uint8_t counter[NL_KALYNA_BLOCK_BYTES];
@@ -450,7 +469,7 @@ static void kctr_init(const kalyna_ctx *ctx, kctr_state *s,
     encrypt_block(ctx, nonce, s->counter);
 }
 
-/* XOR one full block with the next keystream block. in and out may alias. */
+/* XOR de un bloque entero con el siguiente bloque de keystream. in i out pueden ser el mismo. */
 static void kctr_xor_block(const kalyna_ctx *ctx, kctr_state *s,
                            const uint8_t *in, uint8_t *out)
 {
@@ -465,13 +484,13 @@ static void kctr_xor_block(const kalyna_ctx *ctx, kctr_state *s,
     nl_wipe(ks, sizeof(ks));
 }
 
-/* ---- public API (contract in crypto.h) --------------------------------- */
+/* ---- API publica (contrato en crypto.h) -------------------------------- */
 
 size_t nl_kalyna_framed_len(size_t plaintext_len)
 {
     size_t minimum;
     if (plaintext_len > NL_KALYNA_MAX_PLAINTEXT_BYTES) return 0;
-    minimum = 4 + plaintext_len; /* BE32 length prefix */
+    minimum = 4 + plaintext_len; /* prefijo de longitud BE32 */
     return ((minimum + NL_KALYNA_BLOCK_BYTES - 1) / NL_KALYNA_BLOCK_BYTES) *
            NL_KALYNA_BLOCK_BYTES;
 }
@@ -508,8 +527,9 @@ nl_status nl_kalyna512_kgcm_encrypt(uint8_t *out, size_t out_cap, size_t *out_le
     ghash_init(&ctx);
     kctr_init(&ctx, &ctr, nonce);
 
-    /* Stream the framed plaintext block by block: BE32 length, plaintext,
-     * zero padding. Only one block is ever materialised. */
+    /* Va pasando el plaintext enmarcado bloque a bloque: longitud BE32,
+     * plaintext, padding de ceros. Nunca se materializa mas de un
+     * bloque. */
     for (off = 0; off < framed; off += NL_KALYNA_BLOCK_BYTES) {
         size_t i;
         memset(block, 0, sizeof(block));
@@ -565,7 +585,7 @@ nl_status nl_kalyna512_kgcm_decrypt(uint8_t *out, size_t out_cap, size_t *out_le
     key_schedule(&ctx, key);
     ghash_init(&ctx);
 
-    /* Authenticate before releasing any plaintext. */
+    /* Autenticar antes de soltar ningun plaintext. */
     kgcm_tag(&ctx, aad, aad_len, ciphertext_and_tag, framed, tag);
     if (!nl_ct_equal(tag, ciphertext_and_tag + framed, NL_KALYNA_TAG_BYTES)) {
         nl_wipe(tag, sizeof(tag));
@@ -582,8 +602,8 @@ nl_status nl_kalyna512_kgcm_decrypt(uint8_t *out, size_t out_cap, size_t *out_le
         if (off == 0) {
             plain_len = ((size_t)block[0] << 24) | ((size_t)block[1] << 16) |
                         ((size_t)block[2] << 8) | (size_t)block[3];
-            /* The frame must be exactly the canonical framing of its
-             * length: no truncation, no extra padding blocks. */
+            /* El marco tiene ke ser esactamente el framing canonico de su
+             * longitud: nada de truncar, nada de bloques de padding de mas. */
             if (nl_kalyna_framed_len(plain_len) != framed) frame_ok = 0;
         }
         if (!frame_ok) break;

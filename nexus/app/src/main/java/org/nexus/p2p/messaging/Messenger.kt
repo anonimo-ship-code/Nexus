@@ -2,7 +2,15 @@ package org.nexus.p2p.messaging
 
 import java.security.SecureRandom
 import org.nexus.p2p.domain.MessagePolicy
+import org.nexus.p2p.recovery.AjustesCopias
 import org.nexus.p2p.recovery.BackupManager
+import org.nexus.p2p.recovery.EntornoCopias
+import org.nexus.p2p.recovery.EstadoCopia
+import org.nexus.p2p.recovery.EstadoVisibleCopias
+import org.nexus.p2p.recovery.FuenteRestauracion
+import org.nexus.p2p.recovery.NodoCopias
+import org.nexus.p2p.recovery.TransporteCopias
+import org.nexus.p2p.recovery.TransporteSemillaCopias
 import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.IdentityVerifier
 import org.nexus.p2p.security.LocalIdentity
@@ -50,12 +58,29 @@ class Messenger(
     private val vault: Vault,
     private val localHosts: () -> List<String>,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val policy: MessagePolicy = MessagePolicy()
+    private val policy: MessagePolicy = MessagePolicy(),
+    // Fase 7F: Vault separado para el estado de copias distribuidas, entorno
+    // de red/bateria inyectado desde Android i transportes sustituibles en
+    // tests. Sin Vault de copias se usa uno en memoria, como en los tests.
+    vaultCopias: Vault? = null,
+    entornoCopias: () -> EntornoCopias = { EntornoCopias(wifi = true, cargando = true) },
+    transporteCopias: TransporteCopias? = null,
+    semillaCopias: TransporteSemillaCopias? = null
 ) {
     var listener: MessengerListener? = null
 
     /** Pasa un frame a la mesh Bluetooth: (tag, ttlSeconds, frame) -> aceptado. Null mientras la mesh esta apagada. */
     @Volatile var meshPublisher: ((ByteArray, Int, ByteArray) -> Boolean)? = null
+        set(value) {
+            field = value
+            if (::nodoCopias.isInitialized) nodoCopias.publicadorMesh = value
+        }
+
+    private lateinit var nodoCopias: NodoCopias
+    private val vaultCopiasRef: Vault = vaultCopias ?: Vault(null, ByteArray(64) { 7 })
+    private val entornoCopiasRef = entornoCopias
+    private val transporteCopiasRef = transporteCopias
+    private val semillaCopiasRef = semillaCopias
 
     private class SessionEntry(val contactId: String, val session: Session, var init: ByteArray?)
     private class OutboxItem(
@@ -95,7 +120,20 @@ class Messenger(
     val myId: String get() = synchronized(lock) { ContactCard.idOf(identity.signingPublicKey) }
     val myFingerprint: String get() = synchronized(lock) { IdentityVerifier.fingerprint(identity.signingPublicKey) }
 
-    init { loadAll() }
+    init {
+        loadAll()
+        nodoCopias = NodoCopias(
+            vaultCopiasRef, identity,
+            reles = { synchronized(lock) { settings.relays } },
+            entorno = entornoCopiasRef,
+            transporteBase = transporteCopiasRef
+                ?: org.nexus.p2p.recovery.TransporteReleCopias(),
+            semilla = semillaCopiasRef
+                ?: org.nexus.p2p.recovery.TransporteSemillaRele(),
+            reloj = clock
+        )
+        nodoCopias.publicadorMesh = meshPublisher
+    }
 
     // ---------------------------------------------------------------- estado
 
@@ -171,7 +209,39 @@ class Messenger(
     }
 
     /** Vuelve a leer todo del vault (despues de restaurar una copia). */
-    fun reload() { loadAll(); listener?.onContactsChanged(); listener?.onGroupsChanged() }
+    fun reload() {
+        loadAll()
+        // El estado de copias vive en su Vault separado i no se sustituye;
+        // solo se revisa si la identidad restaurada es otra persona.
+        if (::nodoCopias.isInitialized) nodoCopias.rebind(identity)
+        listener?.onContactsChanged(); listener?.onGroupsChanged()
+    }
+
+    // ------------------------------------------------- copias distribuidas
+
+    fun ajustesCopias(): AjustesCopias = nodoCopias.ajustes()
+
+    fun estadoCopias(): EstadoVisibleCopias = nodoCopias.estadoVisible()
+
+    fun configurarCopias(guardarPartes: Boolean, cuotaBytes: Long, soloWifiOCargando: Boolean) =
+        nodoCopias.configurar(guardarPartes, cuotaBytes, soloWifiOCargando)
+
+    fun borrarPartesGuardadas(): Int = nodoCopias.borrarTodoGuardado()
+
+    fun marcarOfertaCopias() = nodoCopias.marcarOfrecido()
+
+    fun tieneCopiaDistribuidaPendiente(): Boolean = nodoCopias.tieneCopiaPendiente()
+
+    fun completarCopiaDistribuida(frase: String, password: String) =
+        nodoCopias.completarColocacion(frase, password)
+
+    /** Intercambio de copias en una sesion de malla: 0 apagada, 1 solo-mios, 2 rele. */
+    fun intercambioMeshCopias(payloadRemoto: ByteArray?, modo: Int): ByteArray? =
+        nodoCopias.intercambioMesh(payloadRemoto, modo)
+
+    /** Un blob de malla puede ser un sobre de copias o un frame de chat. */
+    fun handleMeshBlob(frame: ByteArray): Boolean =
+        nodoCopias.procesarSobreMesh(frame) || handleFrame(frame).consumed
 
     private fun saveSettings() = vault.put(
         "settings", Wire.concat(
@@ -923,6 +993,9 @@ class Messenger(
         worker = Thread({
             while (running) {
                 try { flush(); poll() } catch (_: Exception) { }
+                // Fase 7F: sondeo de buzon de copias, gossip, retos i
+                // reparacion, acotados por sus ritmos. Sin servicio nuevo.
+                try { nodoCopias.trabajoPeriodico() } catch (_: Exception) { }
                 // Fase 5C: ritmo de consulta con jitter, sin huella fija de 3 s.
                 synchronized(lock) { if (!wake && running) try { lock.wait(PollPolicy.nextDelayMillis(random.nextDouble())) } catch (_: InterruptedException) { }; wake = false }
             }
@@ -1023,8 +1096,11 @@ class Messenger(
         if (item.isInit) inboxTag(card.identityKey) else sessions[item.sessionHex]?.session?.tagToPeer()
     }
 
-    fun interestTags(): List<ByteArray> = synchronized(lock) {
-        sessions.values.flatMap { it.session.tagsToMe() } + inboxTag(identity.signingPublicKey)
+    fun interestTags(): List<ByteArray> {
+        val deChat = synchronized(lock) {
+            sessions.values.flatMap { it.session.tagsToMe() } + inboxTag(identity.signingPublicKey)
+        }
+        return deChat + nodoCopias.etiquetasInteres()
     }
 
     fun poll() {
@@ -1075,37 +1151,67 @@ class Messenger(
 
     // ---------------------------------------------------------------- copia de seguridad
 
-    class BackupResult(val phrase: String, val fragments: Int, val stored: Int)
+    class BackupResult(
+        val phrase: String,
+        val fragments: Int,
+        val stored: Int,
+        val estadoDistribuida: EstadoCopia = EstadoCopia.PENDIENTE,
+        val colocadasDistribuidas: Int = 0,
+        val objetivoDistribuido: Int = 0
+    )
 
-    /** Cifra la identidad, contactos, grupos e historial, los parte k-de-n y los guarda en nuestros relays. */
+    /**
+     * Crea la copia de siempre en reles (NXB2) i la distribuida (NXB3) con
+     * la misma frase i contraseña. La frase se enseña si la NXB2 aterrizo,
+     * si la distribuida ya se podria reconstruir, o si la distribuida quedo
+     * pendiente pero guardada en este movil para completarla luego: en ese
+     * caso el estado dice pendiente i no se da por creada.
+     */
     fun createBackup(password: String, params: BackupManager.Params = BackupManager.Params()): BackupResult {
         val (snapshot, relays) = synchronized(lock) {
             vault.snapshot(listOf("session/", "outbox", "prekeys")) to relayAddresses()
         }
         val distinct = relays.distinctBy { "${it.host}:${it.port}" }
-        require(distinct.size >= 3) { "Configura al menos 3 relés distintos para la copia." }
         val phrase = BackupManager.generatePhrase()
-        val shares = BackupManager.createShares(snapshot, phrase, password, params)
-        val stored = BackupManager.distribute(shares, phrase, distinct)
-        // Nunca enseñar la frase como copia creada si no an aterrizado k fragmentos.
-        if (stored < params.k) throw CryptoFailure("Solo se guardaron $stored de ${params.k} fragmentos necesarios; copia no creada.")
-        return BackupResult(phrase, shares.size, stored)
+        var stored = 0
+        var fragments = 0
+        if (distinct.size >= 3) {
+            val shares = BackupManager.createShares(snapshot, phrase, password, params)
+            fragments = shares.size
+            stored = BackupManager.distribute(shares, phrase, distinct)
+        }
+        val estadoDistribuida = nodoCopias.crearCopiaDistribuida(snapshot, phrase, password)
+        if (stored < params.k && !estadoDistribuida.creada &&
+            estadoDistribuida.objetivo == 0
+        ) {
+            throw CryptoFailure(
+                "No se pudo crear ninguna copia: ni reles suficientes ni colocacion distribuida."
+            )
+        }
+        return BackupResult(
+            phrase, fragments, stored,
+            estadoDistribuida.estado, estadoDistribuida.colocadas, estadoDistribuida.objetivo
+        )
     }
 
-    /** Restaura una copia en este vault. [relays] son "host:port". Las sesiones se rehacen con el primer mensaje. */
-    fun restoreBackup(phrase: String, password: String, relays: List<String>) {
-        val addresses = relays.mapNotNull { Address.parse("relay:$it") }
-        val shares = BackupManager.collect(phrase, addresses)
-        val snapshot = BackupManager.recover(shares, phrase, password)
-        validateSnapshot(snapshot)
+    /**
+     * Restaura una copia en este vault probando primero la distribuida i
+     * cayendo a la NXB2 de los reles dados. Devuelve de donde salio.
+     * La sustitucion es la de siempre: nunca mezclar identidades ni datos.
+     */
+    fun restoreBackup(phrase: String, password: String, relays: List<String>): FuenteRestauracion {
+        val resultado = nodoCopias.restaurar(phrase, password, relays) { frase, pw, reles ->
+            val addresses = reles.mapNotNull { Address.parse("relay:$it") }
+            BackupManager.recover(BackupManager.collect(frase, addresses), frase, pw)
+        }
+        validateSnapshot(resultado.snapshot)
         synchronized(lock) {
-            // Sustituir, nunca mezclar: la identidad/contactos/sesiones/outbox de antes
-            // desaparecen. Las prekeys se tiran para que loadAll rote unas nuevas.
             vault.batch {
-                vault.replaceAll(snapshot, dropPrefixes = listOf("session/", "outbox", "prekeys"))
+                vault.replaceAll(resultado.snapshot, dropPrefixes = listOf("session/", "outbox", "prekeys"))
             }
         }
         reload()
+        return resultado.fuente
     }
 
     /** Parsea cada entrada que cargaria una restauracion, antes de tocar el estado actual. */

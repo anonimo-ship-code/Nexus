@@ -151,7 +151,12 @@ class RelayPhase1Test {
         assertEquals(FrameResult.RejectedInvalid, alice.handleFrame(byteArrayOf(99, 1, 2, 3)))
         assertEquals(FrameResult.RejectedInvalid, alice.handleFrame(byteArrayOf(2, 1, 2, 3)))
         // Frame DATA bien formado para una sesion k no tenemos: desconocido, se guarda.
+        // Desde la 5D2 bien formado kiere decir cabecera v2 ("NX" + version 2 +
+        // etiqueta + messageId + contador + caducidad); un paquete de unos a
+        // secas ya es malformado i se rechaza como invalido, no desconocido.
         val packet = ByteArray(64) { 1 }
+        packet[0] = 'N'.code.toByte(); packet[1] = 'X'.code.toByte(); packet[2] = 2
+        for (i in 35..42) packet[i] = 0 // contador a cero
         assertEquals(FrameResult.RejectedUnknown, alice.handleFrame(byteArrayOf(2) + packet))
     }
 

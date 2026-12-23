@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Camara solo para escanear el QR de contacto (ZXing); se declara
+         aki a proposito, antes lo colaba la libreria al fusionar -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <!-- Mesh por Bluetooth -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />

@@ -25,14 +25,21 @@ class DevicesPhaseD3Test {
     // linea del throw i no se sabe en k aparato se kedo la copia.
     private var diagnostic: () -> String = { "" }
 
+    // Cada etapa se imprime al empezar i al pasar: si una caduca, el log de
+    // CI dice en k copia se kedo sin depender del mensaje de la excepcion,
+    // k Gradle no siempre enseña.
     private fun waitFor(what: String, timeoutMs: Long = 20000, cond: () -> Boolean) {
+        println("[D3] esperando: $what")
         val end = System.currentTimeMillis() + timeoutMs
         while (!cond()) {
             if (System.currentTimeMillis() > end) {
-                throw AssertionError("Timed out waiting for $what | " + diagnostic())
+                val foto = diagnostic()
+                println("[D3] TIMEOUT en: $what | $foto")
+                throw AssertionError("Timed out waiting for $what | $foto")
             }
             Thread.sleep(25)
         }
+        println("[D3] ok: $what")
     }
 
     private fun texts(m: Messenger, conv: String) = m.conversation(conv).map { it.text }
@@ -54,6 +61,7 @@ class DevicesPhaseD3Test {
         }
         all.forEach { it.start() }
         try {
+            println("[D3] etapa: vincular ordenadores")
             // Vincular despues de arrancar: las direcciones llevan el puerto de verdad.
             aliceDesktop.acceptPairing(
                 alicePhone.approvePairing(aliceDesktop.pairingRequest("PC de Alice", "Linux"))
@@ -61,6 +69,7 @@ class DevicesPhaseD3Test {
             bobDesktop.acceptPairing(
                 bobPhone.approvePairing(bobDesktop.pairingRequest("PC de Bob", "Windows"))
             )
+            println("[D3] etapa: tarjetas v3 en los cuatro aparatos")
             // Tarjetas v3 en los cuatro aparatos (la sincronizacion de
             // contactos entre aparatos propios es D4: aqui se añaden a mano).
             alicePhone.addContact(bobPhone.myAccountCard().toText())
@@ -68,6 +77,7 @@ class DevicesPhaseD3Test {
             bobPhone.addContact(alicePhone.myAccountCard().toText())
             bobDesktop.addContact(alicePhone.myAccountCard().toText())
 
+            println("[D3] etapa: alice manda desde el movil")
             val sent = alicePhone.send(bobPhone.accountId, "hola a los dos")
             waitFor("bob phone receives") { texts(bobPhone, alicePhone.accountId) == listOf("hola a los dos") }
             waitFor("bob desktop receives") { texts(bobDesktop, alicePhone.accountId) == listOf("hola a los dos") }
@@ -83,6 +93,7 @@ class DevicesPhaseD3Test {
             }
 
             // Leer en el ordenador de Bob marca leido en el movil de Alice.
+            println("[D3] etapa: bob lee en el ordenador")
             bobDesktop.markRead(alicePhone.accountId)
             waitFor("alice sees READ") {
                 alicePhone.conversation(bobPhone.accountId).single().status == MessageStatus.READ
@@ -91,6 +102,7 @@ class DevicesPhaseD3Test {
             // El vinculado de Bob envia como la cuenta de Bob: llega al
             // movil i al ordenador de Alice, bajo la cuenta de Bob, i la
             // copia propia aparece en el movil de Bob.
+            println("[D3] etapa: bob manda desde el ordenador")
             bobDesktop.send(alicePhone.accountId, "desde el ordenador")
             waitFor("alice phone receives from desktop") {
                 texts(alicePhone, bobPhone.accountId).contains("desde el ordenador")

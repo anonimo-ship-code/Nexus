@@ -109,6 +109,14 @@ class Messenger(
     private val conversations = HashMap<String, ArrayList<ChatMessage>>()
     private val groupMap = LinkedHashMap<String, GroupRecord>()
     private val outbox = ArrayList<OutboxItem>()
+    // Fase D2: registro de dispositivos vinculados de esta cuenta (solo el
+    // primario firma certificados) i, si este aparato es un ordenador
+    // vinculado, su certificado i la tarjeta v3 de su cuenta.
+    private val deviceRegistry = ArrayList<LinkedDevice>()
+    private var revocationEpoch = 0L
+    private var linkedCertificate: DeviceCertificate? = null
+    private var linkedAccountCard: AccountCard? = null
+    private var pendingPairingNonce: ByteArray? = null
     private val notifiedUnknown = HashSet<String>()
     /** contactId -> [windowStart, count] para limitar el ritmo de sesiones nuevas. */
     private val initAttempts = HashMap<String, LongArray>()
@@ -140,6 +148,7 @@ class Messenger(
 
     private fun loadAll() = synchronized(lock) {
         prekeys.clear(); contactMap.clear(); sessions.clear(); conversations.clear(); groupMap.clear(); outbox.clear()
+        deviceRegistry.clear(); linkedCertificate = null; linkedAccountCard = null; pendingPairingNonce = null
         val id = vault.get("identity")
         identity = if (id != null) {
             val f = Wire.split(id); LocalIdentity.restore(f[0], f[1])
@@ -170,6 +179,19 @@ class Messenger(
         }
         prunePrekeysLocked()
         if (prekeys.isEmpty()) rotatePrekeysLocked()
+        vault.get("devices")?.let { raw ->
+            val f = Wire.split(raw)
+            revocationEpoch = Wire.toLong(f[0])
+            for (entry in Wire.split(f[1], maxFields = AccountCard.MAX_DEVICES, maxFieldBytes = 8192)) {
+                deviceRegistry += LinkedDevice.fromBytes(entry)
+            }
+        }
+        vault.get("linked")?.let { raw ->
+            val f = Wire.split(raw)
+            linkedCertificate = DeviceCertificate.fromBytes(f[0])
+            linkedAccountCard = AccountCard.fromBytes(f[1], 0, checkValidity = false)
+        }
+        pendingPairingNonce = vault.get("pairingNonce")
         for (name in vault.names("contact/")) Contact.fromBytes(vault.get(name)!!).let { contactMap[it.id] = it }
         for (name in vault.names("session/")) {
             val f = Wire.split(vault.get(name)!!)
@@ -351,7 +373,14 @@ class Messenger(
         val bundle = prekeys[0].prekeys.bundle
         val contentHash = Wire.hex(
             java.security.MessageDigest.getInstance("SHA-512").digest(
-                Wire.concat(Wire.utf8(settings.alias), bundle.toBytes(), Wire.concat(addresses.map(Wire::utf8)))
+                // D2: el registro de dispositivos entra en el hash para k
+                // vincular un ordenador suba la generacion de la v2 i la v3
+                // a la bez (comparten contador anti-rollback).
+                Wire.concat(
+                    Wire.utf8(settings.alias), bundle.toBytes(), Wire.concat(addresses.map(Wire::utf8)),
+                    Wire.longBytes(revocationEpoch),
+                    Wire.concat(deviceRegistry.map { it.toBytes() })
+                )
             )
         )
         val now = clock()
@@ -375,6 +404,156 @@ class Messenger(
         ContactCard.issue(settings.alias, bundle, addresses, issuedAt, expiresAt, generation, identity::sign)
     }
 
+    private fun myAddressesLocked(): List<String> {
+        val port = tcp?.boundPort?.takeIf { it > 0 } ?: settings.listenPort
+        return localHosts().map { "tcp:$it:$port" } +
+            settings.extraAddresses.map { "tcp:$it" } +
+            settings.relays.map { "relay:$it" }
+    }
+
+    private fun currentPrekeysLocked(): LocalPrekeys {
+        prunePrekeysLocked()
+        if (prekeys.isEmpty() || clock() - prekeys[0].createdAt > 7L * 24 * 3600 * 1000) {
+            rotatePrekeysLocked()
+        }
+        return prekeys[0].prekeys
+    }
+
+    // ------------------------------------------------- dispositivos (D2)
+
+    /** True si este aparato es un ordenador vinculado a la cuenta de un movil. */
+    val isLinkedDevice: Boolean get() = synchronized(lock) { linkedCertificate != null }
+
+    /** Id de la cuenta: el del primario, este aparato sea el primario o un vinculado. */
+    val accountId: String get() = synchronized(lock) {
+        ContactCard.idOf(linkedCertificate?.accountKey ?: identity.signingPublicKey)
+    }
+
+    /** Dispositivos vinculados a esta cuenta segun el registro del primario (sin contar el primario). */
+    fun linkedDevices(): List<LinkedDevice> = synchronized(lock) {
+        deviceRegistry.filter { !it.deviceKey.contentEquals(identity.signingPublicKey) }
+    }
+
+    /** Certificado de este aparato si esta vinculado, null si es el primario o no esta vinculado. */
+    fun myDeviceCertificate(): DeviceCertificate? = synchronized(lock) { linkedCertificate }
+
+    private fun saveDevicesLocked() = vault.put(
+        "devices",
+        Wire.concat(
+            Wire.longBytes(revocationEpoch),
+            Wire.concat(deviceRegistry.map { it.toBytes() })
+        )
+    )
+
+    /**
+     * Tarjeta de cuenta v3 firmada por el primario, con el primario i los
+     * ordenadores vinculados vivos. La v2 de [myCard] se sigue publicando
+     * para clientes viejos durante la migracion.
+     */
+    fun myAccountCard(): AccountCard = synchronized(lock) {
+        require(linkedCertificate == null) {
+            "Un dispositivo vinculado no firma tarjetas de cuenta: eso lo hace el móvil principal."
+        }
+        val now = clock()
+        val primaryCard = myCard()
+        val primaryCert = DeviceCertificate.issue(
+            identity.signingPublicKey, identity.signingPublicKey, identity.id,
+            "Móvil principal", "Android", primaryCard.bundle, now, revocationEpoch, identity::sign
+        )
+        val devices = ArrayList<LinkedDevice>()
+        devices += LinkedDevice(primaryCert, primaryCard.bundle, primaryCard.addresses)
+        for (device in deviceRegistry) {
+            val cert = device.certificate ?: continue
+            if (cert.isPrimary || !cert.isValidAt(now)) continue
+            if (devices.size >= AccountCard.MAX_DEVICES) break
+            devices += device
+        }
+        AccountCard.issue(
+            settings.alias, identity.signingPublicKey, devices,
+            primaryCard.issuedAtMillis, primaryCard.expiresAtMillis,
+            primaryCard.generation, revocationEpoch, identity::sign
+        )
+    }
+
+    /**
+     * Solicitud de emparejamiento de este ordenador para enseñarla al
+     * movil (QR o texto). Vale 10 minutos i solo una vez.
+     */
+    fun pairingRequest(name: String, platform: String): PairingRequest = synchronized(lock) {
+        require(linkedCertificate == null) { "Este ordenador ya está vinculado." }
+        val request = PairingRequest.create(
+            name, platform, currentPrekeysLocked().bundle, myAddressesLocked(), clock(), identity::sign
+        )
+        pendingPairingNonce = request.nonce
+        vault.put("pairingNonce", request.nonce)
+        request
+    }
+
+    /**
+     * El primario aprueba una solicitud ya confirmada por el usuario en
+     * pantalla: registra el ordenador i devuelve la respuesta sellada
+     * para k la escanee o la pegue. Sin confirmacion no se llama a esto.
+     */
+    fun approvePairing(request: PairingRequest): String = synchronized(lock) {
+        require(linkedCertificate == null) {
+            "Solo el móvil principal puede vincular dispositivos."
+        }
+        require(!request.deviceKey.contentEquals(identity.signingPublicKey)) {
+            "Esa solicitud es de este mismo móvil."
+        }
+        val now = clock()
+        require(request.expiresAtMillis > now) { "La solicitud ha caducado: pide una nueva." }
+        deviceRegistry.removeAll {
+            it.deviceKey.contentEquals(request.deviceKey) ||
+                it.certificate?.isValidAt(now) != true
+        }
+        require(deviceRegistry.size + 1 < AccountCard.MAX_DEVICES) {
+            "Ya hay ${AccountCard.MAX_DEVICES - 1} dispositivos vinculados, que es el máximo."
+        }
+        val deviceId = java.security.MessageDigest.getInstance("SHA-512")
+            .digest(Wire.concat(Wire.ascii("NEXUS/v3/device-id"), request.deviceKey)).copyOf(16)
+        val cert = DeviceCertificate.issue(
+            identity.signingPublicKey, request.deviceKey, deviceId,
+            request.name, request.platform, request.bundle, now, revocationEpoch, identity::sign
+        )
+        deviceRegistry += LinkedDevice(cert, request.bundle, request.addresses)
+        saveDevicesLocked()
+        PairingResponse.seal(request, cert, myAccountCard())
+    }
+
+    /**
+     * El ordenador acepta la respuesta del movil: comprueba k el
+     * certificado es para su clave, k encadena a la cuenta de la tarjeta
+     * v3 i k responde a su solicitud pendiente. Desde ese momento queda
+     * vinculado; el envio por fan-out llega en D3.
+     */
+    fun acceptPairing(responseText: String): AccountCard = synchronized(lock) {
+        require(linkedCertificate == null) { "Este ordenador ya está vinculado." }
+        val nonce = pendingPairingNonce
+            ?: throw IllegalArgumentException("No hay una solicitud de vinculación pendiente.")
+        val now = clock()
+        val (cert, accountCard) = PairingResponse.open(
+            responseText, currentPrekeysLocked(), nonce, now
+        )
+        require(cert.deviceKey.contentEquals(identity.signingPublicKey)) {
+            "El certificado no es para este ordenador."
+        }
+        require(cert.isValidAt(now)) { "El certificado ha caducado." }
+        require(accountCard.accountKey.contentEquals(cert.accountKey)) {
+            "La tarjeta no es de la cuenta que firmó el certificado."
+        }
+        require(accountCard.devices.any {
+            it.deviceKey.contentEquals(identity.signingPublicKey) &&
+                it.certificate?.signature?.contentEquals(cert.signature) == true
+        }) { "La tarjeta de cuenta no incluye este ordenador." }
+        linkedCertificate = cert
+        linkedAccountCard = accountCard
+        pendingPairingNonce = null
+        vault.delete("pairingNonce")
+        vault.put("linked", Wire.concat(cert.toBytes(), accountCard.toBytes()))
+        accountCard
+    }
+
     // ------------------------------------------------------------- contactos
 
     fun contacts(): List<Contact> = synchronized(lock) { contactMap.values.toList() }
@@ -392,12 +571,65 @@ class Messenger(
      * a si mismo sin confirmacion esplicita.
      */
     fun addContact(cardText: String, allowPrivateAddresses: Boolean = true): Contact = synchronized(lock) {
+        if (AccountCard.isAccountText(cardText)) {
+            val accountCard = AccountCard.fromAnyText(cardText, clock())
+            require(accountCard.contactId != accountId) { "That is your own card." }
+            if (!allowPrivateAddresses && accountCard.privateAddresses.isNotEmpty()) {
+                throw IllegalArgumentException(
+                    "PRIVATE_ADDRESSES:" + accountCard.privateAddresses.joinToString(",")
+                )
+            }
+            return@synchronized upsertAccountContact(accountCard)
+        }
         val card = ContactCard.fromAnyText(cardText)
         require(card.contactId != myId) { "That is your own card." }
         if (!allowPrivateAddresses && card.privateAddresses.isNotEmpty()) {
             throw IllegalArgumentException("PRIVATE_ADDRESSES:" + card.privateAddresses.joinToString(","))
         }
         upsertContact(card, viaGroup = false)
+    }
+
+    /**
+     * Importa una tarjeta v3: mismas reglas anti-rollback k la v2 (la
+     * generacion comparte contador con la v2 del primario) i el contacto
+     * queda con la vista del primario asta k D3 aga fan-out.
+     */
+    private fun upsertAccountContact(accountCard: AccountCard): Contact {
+        val existing = contactMap[accountCard.contactId]
+        val highest = maxOf(existing?.card?.generation ?: 0L, highestGenerationSeen(accountCard.contactId))
+        require(accountCard.generation >= highest) { "Card generation is older than the one already known." }
+        if (existing != null && accountCard.generation == highest && accountCard.generation > 0 &&
+            existing.accountCard != null &&
+            !accountCard.toBytes().contentEquals(existing.accountCard!!.toBytes())
+        ) throw IllegalArgumentException("Same card generation with different content.")
+        require(accountCard.primary.bundle.isUsableAt(clock())) {
+            "Contact card prekeys have expired; ask for a fresh card."
+        }
+        require(accountCard.expiresAtMillis > clock()) { "Contact card has expired; ask for a fresh one." }
+        require(accountCard.issuedAtMillis <= clock() + 24L * 3600 * 1000) {
+            "Contact card is dated in the future."
+        }
+        require(existing != null || contactMap.size < MAX_CONTACTS) { "Too many contacts." }
+        val card = accountCard.primaryContactCard()
+        val changed = existing != null &&
+            (card.contentDiffersFrom(existing.card) ||
+                existing.accountCard?.devices?.size != accountCard.devices.size)
+        val contact = if (existing != null) {
+            existing.card = card; existing.alias = accountCard.alias
+            existing.accountCard = accountCard; existing
+        } else Contact(accountCard.contactId, accountCard.alias, card, false, false, accountCard)
+        if (changed && contact.verified) {
+            contact.verified = false
+            listener?.onContactCardChanged(contact.id, contact.alias)
+        }
+        contactMap[contact.id] = contact
+        saveContact(contact)
+        if (accountCard.generation > highestGenerationSeen(accountCard.contactId)) {
+            vault.put("cardGen/${accountCard.contactId}", Wire.longBytes(accountCard.generation))
+        }
+        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 }
+        listener?.onContactsChanged()
+        return contact
     }
 
     private fun highestGenerationSeen(contactId: String): Long =

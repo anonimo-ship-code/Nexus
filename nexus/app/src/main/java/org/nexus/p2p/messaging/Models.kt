@@ -190,16 +190,42 @@ class ContactCard(
     }
 }
 
-class Contact(val id: String, var alias: String, var card: ContactCard, var verified: Boolean, val viaGroup: Boolean) {
-    fun toBytes(): ByteArray = Wire.concat(
-        Wire.utf8(alias), card.toBytes(), byteArrayOf(if (verified) 1 else 0), byteArrayOf(if (viaGroup) 1 else 0)
-    )
+/**
+ * Contacto guardado. Desde D2 puede llevar tambien su tarjeta de cuenta
+ * v3 (dispositivos vinculados); [card] sigue siendo la vista v2 del
+ * primario k usa el motor asta k D3 aga fan-out. Los contactos viejos de
+ * 4 campos se leen igual k siempre.
+ */
+class Contact(
+    val id: String, var alias: String, var card: ContactCard, var verified: Boolean,
+    val viaGroup: Boolean, var accountCard: AccountCard? = null
+) {
+    fun toBytes(): ByteArray {
+        val base = listOf(
+            Wire.utf8(alias), card.toBytes(),
+            byteArrayOf(if (verified) 1 else 0), byteArrayOf(if (viaGroup) 1 else 0)
+        )
+        // La vista v2 de una v3 no tiene firma v2 propia: si ay tarjeta de
+        // cuenta, se guarda ella i la vista se reconstruye al cargar.
+        return Wire.concat(
+            if (accountCard != null) base + accountCard!!.toBytes() else base
+        )
+    }
 
     companion object {
         fun fromBytes(data: ByteArray): Contact {
             val f = Wire.split(data)
-            val card = ContactCard.fromBytes(f[1])
-            return Contact(card.contactId, Wire.string(f[0]), card, f[2][0].toInt() == 1, f[3][0].toInt() == 1)
+            val accountCard = if (f.size > 4 && f[4].isNotEmpty()) {
+                // Al cargar no se exige k los certificados sigan vivos: un
+                // contacto guardado no desaparece porke caduque un ordenador.
+                // La vigencia se comprueba al importar una tarjeta nueba.
+                AccountCard.fromBytes(f[4], 0, checkValidity = false)
+            } else null
+            val card = accountCard?.primaryContactCard() ?: ContactCard.fromBytes(f[1])
+            return Contact(
+                card.contactId, Wire.string(f[0]), card,
+                f[2][0].toInt() == 1, f[3][0].toInt() == 1, accountCard
+            )
         }
     }
 }

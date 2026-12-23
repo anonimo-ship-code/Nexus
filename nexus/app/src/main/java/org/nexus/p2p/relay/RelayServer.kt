@@ -5,7 +5,6 @@ import java.io.DataOutputStream
 import java.io.File
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
@@ -18,7 +17,7 @@ import org.nexus.p2p.transport.Frames
 import org.nexus.p2p.transport.RelayClient
 
 /**
- * Nodo opaco store-and-forward, protocolo v2 (fase 1A).
+ * Nodo opaco store-and-forward, protocolo v3 (fases 1A i 5D3).
  *
  * PUT sigue sin autenticar (cualquiera puede dejar un blob en un buzon), pero leer
  * y borrar piden un CLAIM firmado de propiedad: FETCH2 no destruye nada
@@ -26,13 +25,14 @@ import org.nexus.p2p.transport.RelayClient
  * confirma despues de guardarlas. El GET v1 destructivo esta muerto; el
  * FETCH v1 solo sirve tags sin reclamar (fragmentos de copia).
  *
- * Los claims de inbox (kind 0) se pueden verificar: el tag tiene que ser el tag de inbox derivado
- * de la clave del dueño, y un claim de inbox valido gana a cualkier claim de sesion sobre
- * ese tag, asi que tener la tarjeta de contacto de alguien no basta para okupar o
- * vaciar su inbox. Los claims de sesion (kind 1) son para el primero que llega asta que caducan.
- *
- * El relay aprende que tags son de una identidad; el anonimato contra el
- * relay es una fase posterior. Nunca aprende claves ni texto plano.
+ * Fase 5D3: el dueño de un claim es una clave efimera por buzon, derivada
+ * por el cliente de su seed i de la etiqueta. El relay no ve identidades:
+ * no sabe de kien es un buzon ni puede enlazar dos buzones del mismo dueño
+ * (etiquetas i claves rotan por dia/semana). El precio: ya no hay claim de
+ * inbox verificable k gane a un okupa; el primer claim gana asta caducar,
+ * como pasaba con los de sesion. Los clientes pre-reclaman el buzon de
+ * mañana i las etiquetas rotan a diario, asi k okupar solo bloquea un dia
+ * i solo si el okupa llega antes k el dueño. Nunca aprende claves ni texto.
  */
 class RelayServer(
     private val port: Int,
@@ -51,7 +51,7 @@ class RelayServer(
     private val maxPutsPerMinutePerIp: Int = 300
 ) {
     private class Blob(val seq: Long, val expiresAt: Long, val data: ByteArray, val file: File?)
-    private class Claim(val owner: ByteArray, val expiresAt: Long, val inbox: Boolean)
+    private class Claim(val owner: ByteArray, val expiresAt: Long)
 
     private val boxes = HashMap<String, ArrayList<Blob>>()
     private val claims = HashMap<String, Claim>()
@@ -160,6 +160,8 @@ class RelayServer(
                 else byteArrayOf(0) + Wire.concat((boxes[tag] ?: emptyList<Blob>()).map { it.data })
             }
             RelayClient.CLAIM -> claim(tag, tagBytes, request)
+            // v2 retirado en 5D3: claim/fetch/delete con identidad no se aceptan.
+            4.toByte(), 5.toByte(), 6.toByte() -> byteArrayOf(1)
             RelayClient.FETCH2 -> fetch2(tag, tagBytes, request)
             RelayClient.DELETE2 -> delete2(tag, tagBytes, request)
             else -> byteArrayOf(1)
@@ -182,37 +184,32 @@ class RelayServer(
         return byteArrayOf(0)
     }
 
-    /** tag(16) kind(1) owner(32) expiry(8) relayIdLen(1) relayId sig(64) */
+    /** tag(16) owner(32) expiry(8) relayIdLen(1) relayId sig(64); owner efimero 5D3. */
     private fun claim(tag: String, tagBytes: ByteArray, request: ByteArray): ByteArray {
         var pos = 17
         fun take(n: Int): ByteArray? =
             if (request.size - pos < n) null else request.copyOfRange(pos, pos + n).also { pos += n }
-        val kind = take(1)?.get(0)?.toInt() ?: return byteArrayOf(1)
         val owner = take(32) ?: return byteArrayOf(1)
         val expiry = take(8)?.let(Wire::toLong) ?: return byteArrayOf(1)
         val relayIdBytes = take(1)?.let { take(it[0].toInt() and 0xFF) } ?: return byteArrayOf(1)
         val signature = take(64) ?: return byteArrayOf(1)
-        if (pos != request.size || kind !in 0..1) return byteArrayOf(1)
+        if (pos != request.size) return byteArrayOf(1)
         if (expiry <= clock() || expiry > clock() + MAX_CLAIM_MILLIS) return byteArrayOf(1)
         if (relayId.isNotEmpty() && Wire.string(relayIdBytes) != relayId) return byteArrayOf(1)
         val signed = Wire.concat(
-            Wire.ascii("NEXUS/v2/relay-claim"), tagBytes, byteArrayOf(kind.toByte()), owner,
+            Wire.ascii("NEXUS/v3/relay-claim"), tagBytes, owner,
             Wire.longBytes(expiry), relayIdBytes
         )
         if (!IdentityVerifier.verify(owner, signed, signature)) return byteArrayOf(1)
-        val inbox = kind == 0
-        if (inbox && !inboxTag(owner).contentEquals(tagBytes)) return byteArrayOf(1)
         val existing = claims[tag]
         if (existing == null && claims.size >= maxClaims) return byteArrayOf(1)
-        if (existing != null && !existing.owner.contentEquals(owner)) {
-            // Un claim de inbox verificable gana a un claim de sesion okupa; nada
-            // mas gana a un claim vivo de otro dueño.
-            if (!(inbox && !existing.inbox)) return byteArrayOf(1)
-        }
-        claims[tag] = Claim(owner, expiry, inbox || (existing?.inbox == true && existing.owner.contentEquals(owner)))
+        // Primer claim gana asta caducar: sin identidad no hay forma de
+        // distinguir al dueño de un okupa, i fingirla enlazaria buzones.
+        if (existing != null && !existing.owner.contentEquals(owner)) return byteArrayOf(1)
+        claims[tag] = Claim(owner, expiry)
         dir?.let {
             File(it, "$tag.claim").writeBytes(
-                Wire.concat(owner, Wire.longBytes(expiry), byteArrayOf(if (claims[tag]!!.inbox) 1 else 0))
+                Wire.concat(owner, Wire.longBytes(expiry), byteArrayOf(0))
             )
         }
         return byteArrayOf(0)
@@ -231,7 +228,7 @@ class RelayServer(
         val signature = take(64) ?: return byteArrayOf(1)
         if (pos != request.size) return byteArrayOf(1)
         val signed = Wire.concat(
-            Wire.ascii("NEXUS/v2/relay-fetch"), tagBytes, Wire.longBytes(afterSeq),
+            Wire.ascii("NEXUS/v3/relay-fetch"), tagBytes, Wire.longBytes(afterSeq),
             Wire.intBytes(limit), Wire.longBytes(ts), nonce, relayIdBytes
         )
         if (!authorized(tag, ts, nonce, relayIdBytes, signed, signature)) return byteArrayOf(1)
@@ -268,7 +265,7 @@ class RelayServer(
         if (pos != request.size) return byteArrayOf(1)
         val signed = Wire.concat(
             listOf(
-                Wire.ascii("NEXUS/v2/relay-delete"), tagBytes, Wire.longBytes(ts), nonce, relayIdBytes
+                Wire.ascii("NEXUS/v3/relay-delete"), tagBytes, Wire.longBytes(ts), nonce, relayIdBytes
             ) + seqs.map(Wire::longBytes)
         )
         if (!authorized(tag, ts, nonce, relayIdBytes, signed, signature)) return byteArrayOf(1)
@@ -298,11 +295,6 @@ class RelayServer(
         return true
     }
 
-    private fun inboxTag(identityKey: ByteArray): ByteArray =
-        MessageDigest.getInstance("SHA-512").run {
-            update(Wire.ascii("NEXUS/v1/inbox")); digest(identityKey).copyOf(16)
-        }
-
     private fun purge() {
         val now = clock()
         val iterator = boxes.entries.iterator()
@@ -328,7 +320,7 @@ class RelayServer(
                 val f = Wire.split(file.readBytes())
                 val expiry = Wire.toLong(f[1])
                 if (f[0].size != 32 || expiry <= clock()) { file.delete(); continue }
-                claims[file.name.removeSuffix(".claim")] = Claim(f[0], expiry, f[2][0].toInt() == 1)
+                claims[file.name.removeSuffix(".claim")] = Claim(f[0], expiry)
             } catch (_: Exception) { file.delete() }
         }
         for (file in directory.listFiles { f -> f.name.endsWith(".blob") } ?: return) {

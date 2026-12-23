@@ -1,4 +1,4 @@
-# Dispositivos vinculados (D2)
+# Dispositivos vinculados (D2-D3)
 
 Nexus de ordenador coexiste con el móvil como WhatsApp: misma cuenta,
 dispositivos vinculados. La clave privada principal nunca sale del móvil.
@@ -26,12 +26,29 @@ dispositivos vinculados. La clave privada principal nunca sale del móvil.
   se siguen publicando para clientes viejos. Importar una v3 deja el
   contacto con la vista del primario.
 
-## Qué no hace todavía (D3–D5)
+## Qué hace D3
 
-- **D3**: fan-out por dispositivo al enviar, sesiones por par de
-  dispositivos, recibos agregados y copia para tus otros dispositivos.
-  En D2 los mensajes siguen yendo al primario; el ordenador vinculado
-  aún no recibe la conversación de la cuenta.
+- **Fan-out por dispositivo**: enviar a un contacto cifra una copia por
+  dispositivo de su tarjeta v3 (máximo 5), cada una con la sesión de ese
+  par de aparatos y a su buzón. Un dispositivo apagado recoge la suya al
+  volver sin bloquear a los demás.
+- **Copia para tus otros dispositivos**: lo que mandas desde el móvil
+  aparece como enviado en tu ordenador y al revés. Si ese aparato aún no
+  conoce al contacto, la copia trae su tarjeta para poder responder (la
+  sincronización de contactos como tal es D4).
+- **El vinculado envía como la cuenta**: quien recibe resuelve la clave
+  del dispositivo a su cuenta solo si está en la tarjeta v3 con
+  certificado vivo y de la época de revocación vigente; una clave suelta
+  no se resuelve a ninguna cuenta.
+- **Recibos agregados**: entregado/leído cuando lo recibe/lee cualquier
+  dispositivo del destinatario; el estado solo sube. Todas las copias
+  comparten id de mensaje; el recibo nombra la copia en el cable.
+- El 1:1 contra una tarjeta v2 no cambia de formato: un cliente viejo
+  sigue hablando con el primario como siempre. Los grupos siguen por
+  primario hasta D5.
+
+## Qué no hace todavía (D4–D5)
+
 - **D4**: sincronización de eventos (contactos/ajustes/leído/enviados),
   backfill de historial al vincular, semirreal por polling.
 - **D5**: revocación y rotaciones, renovación de certificados, grupos por

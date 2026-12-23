@@ -30,8 +30,14 @@ class OpenedMessage(val messageId: ByteArray, val counter: Long, val plaintext: 
  * y solo se confirma el estado que se autentica.
  *
  * Formato en el cable: header(51) | nonce(64) | Kalyna-512/512-GCM(ciphertext || tag).
- * header = "NX" | version | sessionId(16) | messageId(16) | counter(8) | expiresAtMillis(8),
+ * header = "NX" | version(2) | etiquetaRuta(16) | messageId(16) | counter(8) | expiresAtMillis(8),
  * autenticado como AAD (rellenado con ceros asta un bloque de 512 bits).
+ * Fase 5D2: ya no va el sessionId constante en claro, k enlazaba todos los
+ * paquetes de una sesion ante kualkiera k mirase. En su sitio va una etiqueta
+ * de enrutado rotativa derivada del secreto de buzon por epoch, contador i
+ * direccion, asi cada mensaje lleva una distinta i no se pueden enlazar entre
+ * si sin conocer el secreto. El sessionId se keda dentro, para la
+ * transcripcion del ratchet i el Vault, pero no sale al cable.
  */
 class Session internal constructor(
     val sessionId: ByteArray,
@@ -333,16 +339,20 @@ class Session internal constructor(
     /** Sella la confirmacion con la cadena de envio de la epoch pendiente. */
     @Synchronized
     fun sealPending(plaintext: ByteArray, ttlMillis: Long = DEFAULT_TTL_MILLIS): ByteArray {
-        val state = pending?.newSend ?: throw SessionFailure(SessionFailureReason.MALFORMED)
-        return sealWith(state, plaintext, ttlMillis, countEpoch = false)
+        val current = pending ?: throw SessionFailure(SessionFailureReason.MALFORMED)
+        val state = current.newSend ?: throw SessionFailure(SessionFailureReason.MALFORMED)
+        return sealWith(state, plaintext, ttlMillis, countEpoch = false, tagEpoch = current.epoch)
     }
 
-    private fun sealWith(state: SendState, plaintext: ByteArray, ttlMillis: Long, countEpoch: Boolean): ByteArray {
+    private fun sealWith(
+        state: SendState, plaintext: ByteArray, ttlMillis: Long, countEpoch: Boolean,
+        tagEpoch: Long = epoch
+    ): ByteArray {
         if (needsRekey()) throw SessionFailure(SessionFailureReason.SESSION_EXPIRED)
         require(ttlMillis in 1..DEFAULT_TTL_MILLIS) { "ttl out of range." }
         val now = clock()
         val messageId = ByteArray(ID_BYTES).also(random::nextBytes)
-        val header = header(sessionId, messageId, state.counter, now + ttlMillis)
+        val header = header(routeTag(tagEpoch, state.counter, fromInitiator = initiator), messageId, state.counter, now + ttlMillis)
         val messageKey = deriveMessageKey(state.key)
         try {
             val packet = KalynaGcm.encrypt(
@@ -370,12 +380,13 @@ class Session internal constructor(
             fail(SessionFailureReason.MALFORMED)
         }
         val header = wire.copyOfRange(0, HEADER_BYTES)
-        val wireSessionId = wire.copyOfRange(3, 3 + ID_BYTES)
-        if (!MessageDigest.isEqual(wireSessionId, sessionId)) fail(SessionFailureReason.WRONG_SESSION)
         val messageId = wire.copyOfRange(3 + ID_BYTES, 3 + 2 * ID_BYTES)
         val counter = buffer.getLong(3 + 2 * ID_BYTES)
+        // La etiqueta tiene k ser la k toca para este contador en alguna epoch
+        // viva (pendiente, actual o anterior); si no, este paquete no es de
+        // esta sesion o esta manipulado, i no se prueba ninguna cadena.
+        if (counter < 0 || !matchesRouteTag(wire, counter)) fail(SessionFailureReason.WRONG_SESSION)
         val expiresAt = buffer.getLong(3 + 2 * ID_BYTES + 8)
-        if (counter < 0) fail(SessionFailureReason.MALFORMED)
         val now = clock()
         // Las sesiones caducan tambien al abrir, no solo al sellar: un paquete para una
         // sesion muerta hace mucho no la deve resucitar.
@@ -448,6 +459,41 @@ class Session internal constructor(
             throw error
         } finally {
             messageKey.fill(0)
+        }
+    }
+
+    // ------------------------------------------------------ etiqueta de ruta
+
+    /**
+     * Etiqueta de enrutado de un mensaje: PRF del secreto de buzon atada a la
+     * sesion (por dentro), la epoch, el contador i la direccion. Sin el secreto
+     * no se puede predecir ni enlazar con la del mensaje siguiente, i el mismo
+     * contador en otra epoch o en la otra direccion da otra etiqueta distinta.
+     */
+    private fun routeTag(tagEpoch: Long, counter: Long, fromInitiator: Boolean): ByteArray =
+        Hkdf.sha512(
+            mailboxSecret, sessionId,
+            Wire.ascii("NEXUS/v4/route/${if (fromInitiator) "i" else "r"}/$tagEpoch/$counter"),
+            ID_BYTES
+        )
+
+    /** Epochs cuyas etiquetas se aceptan al abrir: pendiente, actual i anterior en vuelo. */
+    private fun liveTagEpochs(): List<Long> {
+        val epochs = ArrayList<Long>(3)
+        pending?.let { epochs += it.epoch }
+        epochs += epoch
+        if (prevRecv != null && epoch > 0) epochs += epoch - 1
+        return epochs
+    }
+
+    /** True si la etiqueta del cable es la esperada de esta sesion para ese contador. */
+    @Synchronized
+    fun matchesRouteTag(wire: ByteArray, counter: Long): Boolean {
+        if (wire.size < HEADER_BYTES || counter < 0) return false
+        val wireTag = wire.copyOfRange(3, 3 + ID_BYTES)
+        // Vienen del otro lado: si yo soy el iniciador, el k manda es el receptor.
+        return liveTagEpochs().any { tagEpoch ->
+            MessageDigest.isEqual(wireTag, routeTag(tagEpoch, counter, fromInitiator = !initiator))
         }
     }
 
@@ -575,12 +621,17 @@ class Session internal constructor(
         /** Id del mensaje de un paquete sellado en el cable (campo de cabecera autenticado). */
         fun messageIdOf(wire: ByteArray): ByteArray = wire.copyOfRange(3 + ID_BYTES, 3 + 2 * ID_BYTES)
 
-        /** Id de sesion que lleva un paquete sellado en el cable, o null si es demasiado corto. */
-        fun sessionIdOf(wire: ByteArray): ByteArray? =
-            if (wire.size < 3 + ID_BYTES) null else wire.copyOfRange(3, 3 + ID_BYTES)
+        /** Contador de un paquete sellado en el cable, o null si es demasiado corto o no es v2. */
+        fun counterOf(wire: ByteArray): Long? {
+            if (wire.size < HEADER_BYTES || wire[0] != 'N'.code.toByte() ||
+                wire[1] != 'X'.code.toByte() || wire[2] != VERSION
+            ) return null
+            val counter = ByteBuffer.wrap(wire).getLong(3 + 2 * ID_BYTES)
+            return if (counter < 0) null else counter
+        }
 
         const val ID_BYTES = 16
-        const val VERSION: Byte = 1
+        const val VERSION: Byte = 2
         const val HEADER_BYTES = 3 + 2 * ID_BYTES + 16
         const val MAX_SKIP = 64
         const val DEFAULT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
@@ -597,10 +648,10 @@ class Session internal constructor(
         private const val DAY_MILLIS = 24L * 60 * 60 * 1000
         private val random = SecureRandom()
 
-        private fun header(sessionId: ByteArray, messageId: ByteArray, counter: Long, expiresAt: Long): ByteArray =
+        private fun header(routeTag: ByteArray, messageId: ByteArray, counter: Long, expiresAt: Long): ByteArray =
             ByteBuffer.allocate(HEADER_BYTES)
                 .put('N'.code.toByte()).put('X'.code.toByte()).put(VERSION)
-                .put(sessionId).put(messageId).putLong(counter).putLong(expiresAt)
+                .put(routeTag).put(messageId).putLong(counter).putLong(expiresAt)
                 .array()
 
         private fun padAad(header: ByteArray): ByteArray {

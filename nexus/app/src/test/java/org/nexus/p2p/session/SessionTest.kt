@@ -83,8 +83,11 @@ class SessionTest {
         expect(SessionFailureReason.AUTHENTICATION_FAILED) { bob.open(body) }
 
         // Manipulacion de la cabecera: subir el campo contador (offset 35..42) de una copia falsificada de antemano.
+        // Desde la 5D2 la etiqueta de ruta ata el contador, asi k tocarlo ace k
+        // la etiqueta ya no coincida i se rechaza como WRONG_SESSION antes de
+        // probar ninguna cadena, en vez de llegar al AEAD.
         val header = good.copyOf().also { it[42] = (it[42].toInt() xor 1).toByte() }
-        expect(SessionFailureReason.AUTHENTICATION_FAILED) { bob.open(header) }
+        expect(SessionFailureReason.WRONG_SESSION) { bob.open(header) }
 
         assertArrayEquals(text("integro"), bob.open(good).plaintext)
     }

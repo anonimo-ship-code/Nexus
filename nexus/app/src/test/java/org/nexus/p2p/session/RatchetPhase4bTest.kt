@@ -80,8 +80,12 @@ class RatchetPhase4bTest {
             snapshot.open(packet)
             fail("old state must not open post-ratchet packets")
         } catch (error: SessionFailure) {
+            // Desde la 5D2 la etiqueta de ruta ata la epoch: el snapshot de la
+            // epoch vieja ni reconoce el paquete de la nueva (WRONG_SESSION),
+            // antes incluso de llegar a probar la cadena vieja.
             assertTrue(error.reason == SessionFailureReason.AUTHENTICATION_FAILED ||
-                error.reason == SessionFailureReason.REPLAY)
+                error.reason == SessionFailureReason.REPLAY ||
+                error.reason == SessionFailureReason.WRONG_SESSION)
         }
     }
 

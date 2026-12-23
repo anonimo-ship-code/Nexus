@@ -39,8 +39,8 @@ android {
         applicationId = "org.nexus.p2p"
         minSdk = 23
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.18.0-phase6b"
+        versionCode = 19
+        versionName = "0.19.0-phase-d2"
     }
 
     signingConfigs {

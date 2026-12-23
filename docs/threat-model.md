@@ -74,7 +74,11 @@ de los mensajes va cifrado de extremo a extremo en todos los casos.
    cabecera v2 lleva una etiqueta de enrutado rotativa por época, contador
    y dirección, derivada del secreto de buzón. La identidad del iniciador
    ya no va en claro desde la fase 5D (sealed sender).
-2. CLAIM del relé enlaza etiquetas con identidad ante el relé.
+2. ~~CLAIM del relé enlaza etiquetas con identidad~~: retirado en la
+   fase 5D3; cada buzón se reclama con una clave efímera derivada de la
+   seed y de la etiqueta, y la etiqueta de iniciación rota por día. Queda
+   que quien tiene tu tarjeta puede derivar la etiqueta de hoy y, si llega
+   antes que tú, okupar ese buzón hasta que caduque el claim (48 h).
 3. UUID BLE fijo: presencia de Nexus detectable por radio cercana.
 4. Sin TLS: destinos y horarios visibles para la red.
 5. Tamaños por bucket y conteo de paquetes siguen filtrando actividad.
@@ -87,10 +91,9 @@ de los mensajes va cifrado de extremo a extremo en todos los casos.
 - **Etiquetas de sesión por época/mensaje** (hecho en 5D2): la etiqueta de
   enrutado se deriva del secreto de buzón por época, contador y dirección,
   y el `sessionId` constante ya no va en la cabecera.
-- **Reclamaciones no enlazables**: sustituir el CLAIM con identidad por
-  una clave de reclamación rotativa por buzón/día, derivada del secreto de
-  buzón, de modo que el relé verifique propiedad sin aprender la identidad
-  ni enlazar buzones entre sí.
+- **Reclamaciones no enlazables** (hecho en 5D3): CLAIM con clave efímera
+  por buzón derivada de la seed de identidad y de la etiqueta; el relé
+  verifica propiedad sin aprender la identidad ni enlazar buzones.
 - Compatibilidad 5D: frames v2 con capacidad anunciada en la tarjeta v2
   (campo de capacidades firmado); lectura dual durante una ventana de
   migración con fecha de corte, relé actualizado a la vez que los clientes

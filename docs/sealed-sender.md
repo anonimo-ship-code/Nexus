@@ -59,13 +59,32 @@
   cliente actualizado: conviene drenar el outbox antes de actualizar.
   Tarjetas, bundles, QR y relé no cambian.
 
-## Residuos y siguientes pasos (5D3, no incluido)
+## Fase 5D3: claims no enlazables ante el relé
 
-1. CLAIM del relé enlaza etiquetas con identidad ante el relé. Sustituirlo
-   por clave de reclamación rotativa derivada del secreto de buzón exige
-   cambiar relé y clientes a la vez: diseño 5D3.
-2. La etiqueta del buzón de iniciación sigue derivándose de la identidad
-   del receptor (pública con su tarjeta): el relé sabe para quién es el
-   buzón, aunque ya no quién deposita. Ocultar también eso exige buzones
-   no derivables de datos públicos y otro mecanismo de descubrimiento.
-3. Sin TLS: destinos, horarios y tamaños por bucket siguen visibles.
+- Protocolo de relé v3: CLAIM/FETCH/DELETE pasan a opcodes 7/8/9 con
+  dominios `NEXUS/v3/relay-*`; los v2 (4/5/6), que firmaban con la
+  identidad, se rechazan sin lectura dual. PUT y FETCH de fragmentos sin
+  reclamar no cambian; cuotas, anti-replay (nonce + ventana de 5 min),
+  lectura no destructiva paginada y borrado solo de secuencias confirmadas
+  quedan como en las fases 1-2.
+- El dueño de cada buzón es una clave Ed25519 efímera derivada por HKDF de
+  la seed de identidad y de la etiqueta del buzón
+  (`NEXUS/v3/relay-claim-key`). El relé no ve la identidad, no puede
+  enlazar dos buzones del mismo dueño ni el mismo buzón entre días, y solo
+  quien tiene la seed puede derivar la clave. Aplica a buzones de sesión,
+  de iniciación y de copias (los temporales de copias ya usaban efímeras).
+- La etiqueta del buzón de iniciación rota por día
+  (`NEXUS/v3/inbox/<día>` sobre la clave pública del receptor): quien tiene
+  la tarjeta deriva la de hoy y deposita, sin regenerar QR; el dueño
+  sondea ayer, hoy y mañana, pre-reclamando la de mañana.
+- Precio honesto: desaparece el claim de inbox verificable que ganaba a un
+  okupa, porque verificarlo exigía enseñar la identidad. El primer claim
+  gana hasta caducar (48 h en mensajería); un okupa con la tarjeta que
+  llegue antes que el dueño bloquea ese buzón ese día, pero no puede leer
+  sesiones ajenas ni enlazar buzones, y al día siguiente la etiqueta y la
+  clave son otras. Ocultar también la derivabilidad desde la tarjeta
+  exigiría buzones no derivables de datos públicos y otro descubrimiento.
+- Compatibilidad: corte limpio relé + clientes a la vez. Un cliente viejo
+  no puede reclamar/leer/borrar en un relé nuevo (su correo queda guardado
+  hasta el TTL, no se pierde ni se drena); uno nuevo no puede en un relé
+  viejo. Tarjetas, QR, sesiones y Vault no cambian de formato.

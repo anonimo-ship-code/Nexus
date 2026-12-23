@@ -1,0 +1,26 @@
+name: Escaneo OSV de dependencias
+
+# Fase 6B: escaneo de bulnerabilidades conocidas en un workflow aparte,
+# sin secretos de firma. Solo semanal y a mano, para k un abiso nuebo no
+# rompa la compilacion del APK: se mira en Security > Code scanning.
+# Ojo: OSV-Scanner lee lockfiles; asta k se commiteen los gradle.lockfile
+# generados con el workflow generar-verificacion, puede no encontrar
+# paquetes de Gradle k escanear.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  scan:
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      scan-args: |-
+        -r
+        ./
+      fail-on-vuln: false

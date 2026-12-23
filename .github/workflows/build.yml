@@ -35,9 +35,36 @@ jobs:
       - name: Preparar Gradle
         run: chmod +x nexus/gradlew
 
+      # Fase 6B: si ya esta commiteado el verification-metadata.xml generado
+      # y rebisado (workflow generar-verificacion), Gradle berifica el hash
+      # de cada dependencia en modo estricto. Sin el archivo, abisa y sigue.
       - name: Ejecutar tests y lint
         working-directory: nexus
-        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
+        run: |
+          set -euo pipefail
+          VERIFY=""
+          if [ -f gradle/verification-metadata.xml ]; then
+            VERIFY="--dependency-verification strict"
+          else
+            echo "::warning::Sin gradle/verification-metadata.xml todabia: dependencias sin berificar por hash (fase 6B)."
+          fi
+          ./gradlew $VERIFY testDebugUnitTest lintDebug --stacktrace
+
+      # Fase 6B: el rele se compila desde fuente y se prueba k arranca,
+      # en vez de copiar el JAR opaco de tools/.
+      - name: Compilar y probar el relé desde fuente
+        working-directory: nexus
+        run: |
+          set -euo pipefail
+          VERIFY=""
+          if [ -f gradle/verification-metadata.xml ]; then VERIFY="--dependency-verification strict"; fi
+          ./gradlew $VERIFY :relay:relayJar --stacktrace
+          java -jar relay/build/libs/nexus-relay.jar 19090 > "$RUNNER_TEMP/relay-smoke.log" 2>&1 &
+          RELAY_PID=$!
+          for i in $(seq 1 20); do grep -q "listening" "$RUNNER_TEMP/relay-smoke.log" && break; sleep 0.5; done
+          cat "$RUNNER_TEMP/relay-smoke.log"
+          grep -q "listening on port 19090" "$RUNNER_TEMP/relay-smoke.log"
+          kill $RELAY_PID
 
       - name: Compilar APK
         working-directory: nexus
@@ -48,24 +75,39 @@ jobs:
           NEXUS_KEY_PASSWORD: ${{ secrets.NEXUS_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          VERIFY=""
+          if [ -f gradle/verification-metadata.xml ]; then VERIFY="--dependency-verification strict"; fi
           mkdir -p ../dist
           if [ -n "$NEXUS_KEYSTORE_BASE64" ] && [ -n "$NEXUS_KEYSTORE_PASSWORD" ] && [ -n "$NEXUS_KEY_ALIAS" ] && [ -n "$NEXUS_KEY_PASSWORD" ]; then
             echo "Compilando APK release firmado"
             printf '%s' "$NEXUS_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nexus-release.jks"
             chmod 600 "$RUNNER_TEMP/nexus-release.jks"
             export NEXUS_KEYSTORE_PATH="$RUNNER_TEMP/nexus-release.jks"
-            ./gradlew assembleRelease --stacktrace
+            ./gradlew $VERIFY assembleRelease --stacktrace
             cp app/build/outputs/apk/release/*.apk ../dist/Nexus-release.apk
           else
             echo "::warning::Faltan secretos de firma release; se compila APK debug solo para pruebas, no para distribuir."
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew $VERIFY assembleDebug --stacktrace
             cp app/build/outputs/apk/debug/*.apk ../dist/Nexus-debug-SOLO-PRUEBAS.apk
           fi
-          cp tools/nexus-relay.jar ../dist/ 2>/dev/null || true
+          cp relay/build/libs/nexus-relay.jar ../dist/
+          # Fase 6B: SBOM CycloneDX de la app y del rele, desde el grafo
+          # resuelto de verdad, adjunto al artefacto.
+          ./gradlew $VERIFY :app:cyclonedxDirectBom :relay:cyclonedxDirectBom --stacktrace
+          cp app/build/reports/cyclonedx-direct/bom.json ../dist/Nexus-app-SBOM.cdx.json
+          cp relay/build/reports/cyclonedx-direct/bom.json ../dist/Nexus-relay-SBOM.cdx.json
+          # Fase 6B: permisos y exportados del manifiesto fusionado, no solo
+          # del fuente, para cazar lo k cuele una libreria.
+          MANIFEST=$(find app/build/intermediates -path '*release*AndroidManifest.xml' | grep -E 'merged|packaged' | head -n 1 || true)
+          if [ -z "$MANIFEST" ]; then
+            MANIFEST=$(find app/build/intermediates -path '*debug*AndroidManifest.xml' | grep -E 'merged|packaged' | head -n 1 || true)
+          fi
+          test -n "$MANIFEST"
+          echo "Manifiesto fusionado: $MANIFEST"
+          python3 tools/check_merged_manifest.py "$MANIFEST"
           printf 'commit=%s\nref=%s\n' "$GITHUB_SHA" "$GITHUB_REF" > ../dist/BUILD-INFO.txt
           cd ../dist
-          sha256sum *.apk > SHA256SUMS.txt
-          if [ -f nexus-relay.jar ]; then sha256sum nexus-relay.jar >> SHA256SUMS.txt; fi
+          sha256sum *.apk nexus-relay.jar Nexus-app-SBOM.cdx.json Nexus-relay-SBOM.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Guardar APK

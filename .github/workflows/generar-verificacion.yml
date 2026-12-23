@@ -1,0 +1,66 @@
+name: Generar verificación de dependencias
+
+# Fase 6B, paso manual: genera gradle/verification-metadata.xml y los
+# gradle.lockfile con Gradle de verdad (nunca a mano) y los deja como
+# artefacto. Despues ay k rebisar cada hash contra el repositorio oficial
+# y commitear los archivos; solo entonces build.yml pasa a modo estricto.
+# Este workflow no commitea nada ni usa secretos de firma.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Generar verification-metadata y lockfiles
+        working-directory: nexus
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          cat > "$RUNNER_TEMP/locking.init.gradle.kts" <<'EOF'
+          allprojects {
+              dependencyLocking {
+                  lockAllConfigurations()
+              }
+          }
+          EOF
+          ./gradlew --init-script "$RUNNER_TEMP/locking.init.gradle.kts" \
+            --write-verification-metadata sha256 --write-locks \
+            testDebugUnitTest lintDebug assembleDebug \
+            :relay:relayJar :app:cyclonedxDirectBom :relay:cyclonedxDirectBom \
+            :core:test :desktop-cli:compileKotlin --stacktrace
+          ls -la gradle/verification-metadata.xml
+          find . -name gradle.lockfile -not -path '*/build/*'
+
+      - name: Guardar archivos generados
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: verificacion-dependencias-${{ github.sha }}
+          path: |
+            nexus/gradle/verification-metadata.xml
+            nexus/gradle.lockfile
+            nexus/app/gradle.lockfile
+            nexus/core/gradle.lockfile
+            nexus/relay/gradle.lockfile
+            nexus/desktop-cli/gradle.lockfile
+            nexus/desktop-gui/gradle.lockfile
+          if-no-files-found: error
+          retention-days: 14

@@ -1150,6 +1150,12 @@ class Messenger(
             wireMessageId = messageId
         )
         saveOutbox()
+        // Despertar aki, en el unico sitio donde nace un item del outbox, i
+        // no en cada llamante: un encolado sin poke() (ya paso con la oferta
+        // de rekey del INIT) dejaba el frame dormido asta el siguiente
+        // sondeo, k en idle llega a 300 s. Los poke() de los llamantes se
+        // kedan, no estorban.
+        poke()
         return messageId
     }
 
@@ -1511,6 +1517,17 @@ class Messenger(
                             .filter { it.nextTry > nowReal }
                             .minOfOrNull { it.nextTry }
                         if (nextRetry != null) delay = minOf(delay, nextRetry - nowReal)
+                        // I si kedo algo ya vencido sin entregar (flush lo
+                        // salto por k otro item del mismo aparato fallo en
+                        // esa pasada, por ejemplo), no dormir el idle entero:
+                        // se reintenta en 1 s. Lo k espera recibo E2E no
+                        // cuenta, k eso lo despierta el recibo al llegar.
+                        val dueNow = outbox.any {
+                            it.nextTry <= nowReal &&
+                                !(it.awaitReceipt && it.transportState != 0 && clock() < it.receiptRetryAt) &&
+                                (it.addresses.isNotEmpty() || contactMap[it.contactId] != null)
+                        }
+                        if (dueNow) delay = minOf(delay, 1_000L)
                         try { lock.wait(delay.coerceAtLeast(1L)) } catch (_: InterruptedException) { }
                     }
                     wake = false

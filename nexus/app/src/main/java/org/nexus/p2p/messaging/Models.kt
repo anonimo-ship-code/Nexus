@@ -207,22 +207,6 @@ class Contact(val id: String, var alias: String, var card: ContactCard, var veri
 // IN_RELAY se añade al final para que los ordinales guardados de los estados viejos no se muevan.
 enum class MessageStatus { QUEUED, SENT, DELIVERED, READ, EXPIRED, RECEIVED, IN_RELAY }
 
-/**
- * Resultado esplicito de procesar un frame que entra (fase 1C).
- * Solo [AcceptedPersisted] y [Duplicate] se pueden confirmar con ACK positivo por TCP
- * o borrar de un relay sin pensarselo mas.
- */
-enum class FrameResult {
-    AcceptedPersisted,
-    Duplicate,
-    RejectedUnknown,
-    RejectedInvalid,
-    RejectedExpired,
-    InternalError;
-
-    val consumed: Boolean get() = this == AcceptedPersisted || this == Duplicate
-}
-
 class ChatMessage(
     val id: String,
     val outgoing: Boolean,

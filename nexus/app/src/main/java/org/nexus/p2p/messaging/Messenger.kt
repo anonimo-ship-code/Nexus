@@ -23,6 +23,7 @@ import org.nexus.p2p.session.SessionFailure
 import org.nexus.p2p.session.SessionFailureReason
 import org.nexus.p2p.storage.Vault
 import org.nexus.p2p.transport.Address
+import org.nexus.p2p.transport.FrameResult
 import org.nexus.p2p.transport.RelayClient
 import org.nexus.p2p.transport.TcpAck
 import org.nexus.p2p.transport.TcpClient

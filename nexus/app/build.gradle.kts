@@ -73,6 +73,23 @@ android {
         buildConfig = true
     }
 
+    // K el fallo de un test se vea entero en el log de CI: sin esto Gradle
+    // solo imprime la linea del AssertionError i el mensaje (con el
+    // diagnostico k mete el test) se pierde. Solo afecta a como se cuenta
+    // el fallo, no a k tests corren ni a lint.
+    testOptions {
+        unitTests {
+            all {
+                it.testLogging.events("failed")
+                it.testLogging.exceptionFormat =
+                    org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                it.testLogging.showCauses = true
+                it.testLogging.showStackTraces = true
+                it.testLogging.showStandardStreams = true
+            }
+        }
+    }
+
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17

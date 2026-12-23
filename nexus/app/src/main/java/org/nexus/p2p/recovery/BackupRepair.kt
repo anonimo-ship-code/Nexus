@@ -886,8 +886,7 @@ class VigilanteCopias(
             val direccion = Address.parse("relay:${pendiente.rele}")
             if (direccion == null) continue
             val claimOk = RelayClient.claim(
-                direccion, pendiente.etiqueta, false,
-                pendiente.identidadEfimera.signingPublicKey,
+                direccion, pendiente.etiqueta, pendiente.identidadEfimera.signingPublicKey,
                 reloj() + 8L * 24 * 3600 * 1000, { pendiente.identidadEfimera.sign(it) }
             )
             if (!claimOk) {
@@ -928,8 +927,7 @@ class VigilanteCopias(
             val direccion = Address.parse("relay:${pendiente.rele}")
             if (direccion == null) { quedanReparacion += pendiente; continue }
             val claimOk = RelayClient.claim(
-                direccion, pendiente.etiqueta, false,
-                pendiente.identidadEfimera.signingPublicKey,
+                direccion, pendiente.etiqueta, pendiente.identidadEfimera.signingPublicKey,
                 reloj() + 8L * 24 * 3600 * 1000, { pendiente.identidadEfimera.sign(it) }
             )
             if (!claimOk) { quedanReparacion += pendiente; continue }

@@ -934,16 +934,18 @@ class NodoCopias(
             for (desfaseSemanas in listOf(0L, -BuzonCopias.SEMANA_MS)) {
                 val etiqueta = BuzonCopias.etiqueta(numeroPropio, reloj() + desfaseSemanas)
                 val caducaClaim = reloj() + 8L * 24 * 3600 * 1000
+                // 5D3: claim con clave efimera del buzon, no con la identidad.
+                val claveClaim = identidad.relayClaimKey(etiqueta)
                 if (!RelayClient.claim(
-                        direccion, etiqueta, false, identidad.signingPublicKey,
-                        caducaClaim, { identidad.sign(it) }
+                        direccion, etiqueta, claveClaim.signingPublicKey,
+                        caducaClaim, { claveClaim.sign(it) }
                     )
                 ) {
                     continue
                 }
                 val pagina = RelayClient.fetch2(
                     direccion, etiqueta, 0, 4 * 1024 * 1024, reloj(),
-                    { identidad.sign(it) }
+                    { claveClaim.sign(it) }
                 ) ?: continue
                 val seqs = ArrayList<Long>()
                 for ((seq, sobre) in pagina.blobs) {
@@ -960,7 +962,7 @@ class NodoCopias(
                 }
                 if (seqs.isNotEmpty()) {
                     RelayClient.delete2(
-                        direccion, etiqueta, seqs, reloj(), { identidad.sign(it) }
+                        direccion, etiqueta, seqs, reloj(), { claveClaim.sign(it) }
                     )
                 }
             }
@@ -1297,8 +1299,7 @@ class NodoCopias(
                 continue
             }
             val claimOk = RelayClient.claim(
-                direccion, pendiente.etiqueta, false,
-                pendiente.identidadEfimera.signingPublicKey,
+                direccion, pendiente.etiqueta, pendiente.identidadEfimera.signingPublicKey,
                 reloj() + 8L * 24 * 3600 * 1000, { pendiente.identidadEfimera.sign(it) }
             )
             if (!claimOk) { quedan += pendiente; continue }

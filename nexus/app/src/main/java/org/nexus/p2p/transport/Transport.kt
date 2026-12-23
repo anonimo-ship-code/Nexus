@@ -161,16 +161,19 @@ object TcpClient {
 class RelayPage(val blobs: List<Pair<Long, ByteArray>>, val nextCursor: Long, val hasMore: Boolean)
 
 /**
- * Cliente para [org.nexus.p2p.relay.RelayServer], protocolo v2.
- * [sign] firma con la clave de identidad local; [owner] es su clave publica.
+ * Cliente para [org.nexus.p2p.relay.RelayServer], protocolo v3 (fase 5D3).
+ * [owner] i [sign] son de la clave de reclamacion efimera del buzon
+ * (ver LocalIdentity.relayClaimKey), nunca de la identidad: el rele no
+ * aprende kien reclama ni puede enlazar buzones entre si.
  */
 object RelayClient {
     const val PUT: Byte = 1
     const val GET: Byte = 2 // lectura v1 destructiva obsoleta; el servidor la rechaza
     const val FETCH: Byte = 3 // lectura v1 sin autenticar, solo tags sin reclamar (copias)
-    const val CLAIM: Byte = 4
-    const val FETCH2: Byte = 5
-    const val DELETE2: Byte = 6
+    // v2 (4/5/6) retirado en 5D3: el servidor lo rechaza, sin lectura dual.
+    const val CLAIM: Byte = 7
+    const val FETCH2: Byte = 8
+    const val DELETE2: Byte = 9
 
     private val random = SecureRandom()
 
@@ -186,17 +189,16 @@ object RelayClient {
         return try { Wire.split(reply.copyOfRange(1, reply.size)) } catch (_: Exception) { emptyList() }
     }
 
-    /** Reclama [tag] para [owner] asta [expiryMillis]. Los tags [inbox] los puede verificar el relay. */
+    /** Reclama [tag] para la clave efimera [owner] asta [expiryMillis]. */
     fun claim(
-        a: Address, tag: ByteArray, inbox: Boolean, owner: ByteArray, expiryMillis: Long,
+        a: Address, tag: ByteArray, owner: ByteArray, expiryMillis: Long,
         sign: (ByteArray) -> ByteArray, timeoutMs: Int = 4000
     ): Boolean {
         val relayId = Wire.utf8("${a.host}:${a.port}")
-        val kind = byteArrayOf(if (inbox) 0 else 1)
         val signed = Wire.concat(
-            Wire.ascii("NEXUS/v2/relay-claim"), tag, kind, owner, Wire.longBytes(expiryMillis), relayId
+            Wire.ascii("NEXUS/v3/relay-claim"), tag, owner, Wire.longBytes(expiryMillis), relayId
         )
-        val request = byteArrayOf(CLAIM) + tag + kind + owner + Wire.longBytes(expiryMillis) +
+        val request = byteArrayOf(CLAIM) + tag + owner + Wire.longBytes(expiryMillis) +
             byteArrayOf(relayId.size.toByte()) + relayId + sign(signed)
         val reply = call(a, request, timeoutMs) ?: return false
         return reply.isNotEmpty() && reply[0].toInt() == 0
@@ -210,7 +212,7 @@ object RelayClient {
         val relayId = Wire.utf8("${a.host}:${a.port}")
         val nonce = ByteArray(16).also(random::nextBytes)
         val signed = Wire.concat(
-            Wire.ascii("NEXUS/v2/relay-fetch"), tag, Wire.longBytes(afterSeq),
+            Wire.ascii("NEXUS/v3/relay-fetch"), tag, Wire.longBytes(afterSeq),
             Wire.intBytes(limitBytes), Wire.longBytes(nowMillis), nonce, relayId
         )
         val request = byteArrayOf(FETCH2) + tag + Wire.longBytes(afterSeq) + Wire.intBytes(limitBytes) +
@@ -239,7 +241,7 @@ object RelayClient {
         val relayId = Wire.utf8("${a.host}:${a.port}")
         val nonce = ByteArray(16).also(random::nextBytes)
         val signed = Wire.concat(
-            listOf(Wire.ascii("NEXUS/v2/relay-delete"), tag, Wire.longBytes(nowMillis), nonce, relayId) +
+            listOf(Wire.ascii("NEXUS/v3/relay-delete"), tag, Wire.longBytes(nowMillis), nonce, relayId) +
                 seqs.map(Wire::longBytes)
         )
         val count = byteArrayOf((seqs.size shr 8).toByte(), seqs.size.toByte())

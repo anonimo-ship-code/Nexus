@@ -3,14 +3,20 @@ package org.nexus.p2p.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
+import android.graphics.Color
+import android.widget.ImageView
 import android.widget.ScrollView
+import com.google.zxing.integration.android.IntentIntegrator
 import org.nexus.p2p.messaging.Messenger
+import org.nexus.p2p.messaging.PairingRequest
+import org.nexus.p2p.messaging.PairingResponse
 
 class SettingsActivity : Activity() {
     private lateinit var messenger: Messenger
     private var lockDeferred = false
     private var pendingLockChange: Boolean? = null
     private val requestAppLock = 4711
+    private var pairingScanPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +89,45 @@ class SettingsActivity : Activity() {
         root.addView(button("Rotar claves de sesión") {
             messenger.rotatePrekeys(); toast("Claves nuevas creadas. Comparte tu tarjeta actualizada.")
         })
+        // Fase D2: dispositivos vinculados. Este móvil es el principal:
+        // solo desde aquí se vincula un ordenador, confirmando su huella.
+        root.addView(label("Dispositivos", 18f))
+        root.addView(label("Este móvil es el dispositivo principal de tu cuenta."))
+        val linked = messenger.linkedDevices()
+        if (linked.isEmpty()) {
+            root.addView(label("Ningún ordenador vinculado todavía."))
+        } else {
+            for (device in linked) {
+                val cert = device.certificate
+                root.addView(label(
+                    "💻 ${device.name}" +
+                        (if (cert != null && cert.platform.isNotBlank()) " (${cert.platform})" else "") +
+                        if (cert != null) {
+                            "\nCertificado hasta el " +
+                                java.text.DateFormat.getDateInstance()
+                                    .format(java.util.Date(cert.expiresAtMillis))
+                        } else ""
+                ))
+            }
+        }
+        root.addView(button("Vincular un ordenador (escanear su QR)") {
+            pairingScanPending = true
+            IntentIntegrator(this)
+                .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+                .initiateScan()
+        })
+        root.addView(button("Vincular un ordenador (pegar su solicitud)") {
+            val field = input("Pega la solicitud del ordenador (nexuslink1:…)", "", 4)
+            ask("Vincular ordenador", field, "Revisar") {
+                confirmPairing(field.text.toString())
+            }
+        })
+        root.addView(label(
+            "El ordenador vinculado tendrá su propia clave: tu clave principal nunca sale de este móvil. " +
+                "En esta fase queda vinculado y aparece aquí; recibir los mensajes también en el ordenador llega en la siguiente."
+        ))
         // Fase 7F: copia distribuida. Textos en español normal; el
         // consentimiento de guardar partes de otros nace apagado.
         root.addView(label("Copia distribuida", 18f))
@@ -181,8 +226,70 @@ class SettingsActivity : Activity() {
         startActivityForResult(intent, requestAppLock)
     }
 
+    /** Fase D2: enseña nombre y huella del ordenador y solo vincula si el usuario confirma. */
+    private fun confirmPairing(text: String) {
+        val request = try {
+            PairingRequest.fromAnyText(text, System.currentTimeMillis())
+        } catch (e: Exception) {
+            toast("Solicitud no válida o caducada: ${e.message}")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Vincular «${request.name}»")
+            .setMessage(
+                "Plataforma: ${request.platform.ifBlank { "sin decir" }}\n\n" +
+                    "Huella del ordenador (compárala con la que enseña su pantalla):\n" +
+                    "${request.fingerprint}\n\n" +
+                    "Si confirmas, este ordenador quedará vinculado a tu cuenta. " +
+                    "Tu clave principal no sale de este móvil."
+            )
+            .setPositiveButton("Vincular") { _, _ ->
+                try {
+                    val response = messenger.approvePairing(request)
+                    showPairingResponse(request.name, response)
+                } catch (e: Exception) {
+                    toast("No se pudo vincular: ${e.message}")
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .showSecure()
+    }
+
+    private fun showPairingResponse(name: String, response: String) {
+        val box = column()
+        val side = resources.displayMetrics.widthPixels - 48 * resources.displayMetrics.density.toInt()
+        try {
+            val image = ImageView(this).apply {
+                setImageBitmap(QrImage.render(PairingResponse.toQrText(response), side))
+                setBackgroundColor(Color.WHITE)
+                adjustViewBounds = true
+                setPadding(8, 8, 8, 8)
+            }
+            box.addView(image)
+        } catch (_: Exception) {
+            // Si el QR no cabe, queda el texto para copiar o compartir.
+        }
+        box.addView(label(
+            "«$name» vinculado. Escanea este QR con el ordenador o pásale el texto de respuesta. " +
+                "Solo ese ordenador puede abrirla."
+        ))
+        box.addView(label(response, 11f))
+        AlertDialog.Builder(this).setTitle("Ordenador vinculado")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Hecho") { _, _ -> recreate() }
+            .setNeutralButton("Compartir") { _, _ -> share(response) }
+            .setNegativeButton("Copiar") { _, _ -> copyToClipboard("vinculación", response) }
+            .showSecure()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (pairingScanPending) {
+            pairingScanPending = false
+            val text = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)?.contents
+            if (text != null) confirmPairing(text)
+            return
+        }
         if (requestCode != requestAppLock) return
         val target = pendingLockChange
         pendingLockChange = null

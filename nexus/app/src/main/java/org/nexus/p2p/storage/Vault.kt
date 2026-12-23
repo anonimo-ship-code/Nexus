@@ -120,40 +120,64 @@ class Vault(private val file: File?, masterKey: ByteArray) {
         if (file == null) return
         data[GEN_KEY] = Wire.longBytes(generation() + 1)
         val packet = KalynaGcm.encrypt(key, aad, serialize(data))
-        val temp = File(file.parentFile, file.name + ".tmp")
-        FileOutputStream(temp).use { out ->
-            out.write(packet.nonce + packet.ciphertextAndTag)
-            out.flush(); out.fd.sync()
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            try {
-                Files.move(
-                    temp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (e: AtomicMoveNotSupportedException) {
-                try {
-                    Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                } catch (e2: Exception) {
-                    temp.delete()
-                    throw CryptoFailure("Could not write the vault.")
-                }
-            } catch (e: Exception) {
-                temp.delete()
-                throw CryptoFailure("Could not write the vault.")
+        // Temporal unico por commit: si dos instancias del vault (la vieja
+        // todabia cerrandose i la nueba de un reinicio) escriben a la bez,
+        // no se pisan el temporal entre ellas i el archivo final siempre es
+        // uno entero, nunca una mezcla de dos escrituras.
+        val temp = File(file.parentFile, file.name + ".tmp-" + java.util.UUID.randomUUID())
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(packet.nonce + packet.ciphertextAndTag)
+                out.flush(); out.fd.sync()
             }
-        } else {
-            if (file.exists()) file.delete()
-            if (!temp.renameTo(file)) {
-                temp.delete()
-                throw CryptoFailure("Could not write the vault.")
-            }
+            moveOver(temp, file)
+        } catch (e: Exception) {
+            temp.delete()
+            if (e is CryptoFailure) throw e
+            throw CryptoFailure("Could not write the vault.")
         }
         file.parentFile?.let { parent ->
             runCatching { java.io.RandomAccessFile(parent, "r").use { it.fd.sync() } }
         }
+    }
+
+    /**
+     * Pone el temporal encima del vault sin pasar por ningun estado a
+     * medias. Sin tocar android.* a proposito: este archivo tambien lo
+     * compila el core de desktop (D1), donde no ay Android. En Android 6-7
+     * java.nio.file no existe i salta LinkageError, i ai se cae al
+     * renameTo de toda la vida, k en Linux reemplaza atomicamente.
+     */
+    private fun moveOver(temp: File, target: File) {
+        try {
+            Files.move(
+                temp.toPath(), target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
+            )
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Sigue abajo con el move normal.
+        } catch (_: LinkageError) {
+            // Android viejo sin java.nio.file: sigue abajo con renameTo.
+            if (renameOver(temp, target)) return
+            throw CryptoFailure("Could not write the vault.")
+        } catch (_: Exception) {
+            // Windows puede negarse al atomico con el destino presente:
+            // se prueba el move normal antes de darlo por perdido.
+        }
+        try {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            if (!renameOver(temp, target)) throw CryptoFailure("Could not write the vault.")
+        } catch (_: LinkageError) {
+            if (!renameOver(temp, target)) throw CryptoFailure("Could not write the vault.")
+        }
+    }
+
+    private fun renameOver(temp: File, target: File): Boolean {
+        if (temp.renameTo(target)) return true
+        if (target.exists()) target.delete()
+        return temp.renameTo(target)
     }
 }
 

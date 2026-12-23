@@ -1248,7 +1248,14 @@ class Messenger(
     }
 
     fun stop() {
-        synchronized(lock) { running = false; tcp?.stop(); tcp = null; lock.notifyAll() }
+        // El tcp se para fuera del lock: su stop() espera a los hilos en
+        // vuelo, i esos hilos necesitan el lock para terminar de procesar
+        // su frame. Esperarlos con el lock agarrado seria un atasco.
+        val listener: TcpListener?
+        synchronized(lock) {
+            running = false; listener = tcp; tcp = null; lock.notifyAll()
+        }
+        listener?.stop()
         worker?.join(2000)
         worker = null
     }

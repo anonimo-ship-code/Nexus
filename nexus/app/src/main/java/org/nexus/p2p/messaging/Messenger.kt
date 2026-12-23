@@ -786,9 +786,13 @@ class Messenger(
                 var contactId = ""
                 var acceptedCreatedAt = 0L
                 var acceptedIdentity = ByteArray(0)
-                val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
+                // Fase 5D2: el paquete ya no lleva sessionId; se enruta por la
+                // etiqueta rotativa de su contador. Si alguna sesion viva la
+                // reconoce, es un INIT repetido i se trata como paquete normal.
+                val counter = Session.counterOf(packet) ?: return FrameResult.RejectedInvalid
+                val known = sessions.values.firstOrNull { it.session.matchesRouteTag(packet, counter) }
                 var pending: SessionEntry? = null
-                if (sessions[Wire.hex(sid)] == null) {
+                if (known == null) {
                     // Anti-replay: una iniciacion ya aceptada una vez nunca
                     // crea una segunda sesion, ni despues de borrar/restaurar.
                     pruneInitiationSeenLocked()
@@ -809,7 +813,7 @@ class Messenger(
                             if (e.reason != SessionFailureReason.BAD_SIGNATURE) return FrameResult.RejectedInvalid
                         }
                     }
-                    if (session == null || !session.sessionId.contentEquals(sid)) return FrameResult.RejectedInvalid
+                    if (session == null || !session.matchesRouteTag(packet, counter)) return FrameResult.RejectedInvalid
                     if (contactMap[contactId] == null) {
                         if (notifiedUnknown.size > 100) notifiedUnknown.clear()
                         if (notifiedUnknown.add(contactId)) {
@@ -827,7 +831,7 @@ class Messenger(
                     // paquete se autentica, para que los INIT de basura no llenen el vault.
                     pending = SessionEntry(contactId, session, null)
                 }
-                val result = openPacket(packet, pending)
+                val result = openPacket(packet, pending, known)
                 if (pending != null) {
                     if (result == FrameResult.AcceptedPersisted || result == FrameResult.Duplicate) {
                         vault.put(
@@ -845,8 +849,9 @@ class Messenger(
                             }
                         }
                     } else {
-                        sessions.remove(Wire.hex(sid))?.session?.close()
-                        vault.delete("session/" + Wire.hex(sid))
+                        val pendingHex = Wire.hex(pending.session.sessionId)
+                        sessions.remove(pendingHex)?.session?.close()
+                        vault.delete("session/" + pendingHex)
                     }
                 }
                 result
@@ -856,10 +861,17 @@ class Messenger(
         }
     }
 
-    private fun openPacket(packet: ByteArray, pending: SessionEntry? = null): FrameResult {
-        val sid = Session.sessionIdOf(packet) ?: return FrameResult.RejectedInvalid
-        val hex = Wire.hex(sid)
-        val entry = pending ?: sessions[hex] ?: return FrameResult.RejectedUnknown
+    private fun openPacket(
+        packet: ByteArray, pending: SessionEntry? = null, known: SessionEntry? = null
+    ): FrameResult {
+        val counter = Session.counterOf(packet) ?: return FrameResult.RejectedInvalid
+        // Sin sessionId en el cable, la sesion se busca por su etiqueta de ruta
+        // para ese contador. Son como mucho MAX_SESSIONS sesiones i unas pocas
+        // derivaciones HKDF por sesion: acotado, i solo se abre la k coincide.
+        val entry = pending ?: known
+            ?: sessions.values.firstOrNull { it.session.matchesRouteTag(packet, counter) }
+            ?: return FrameResult.RejectedUnknown
+        val hex = Wire.hex(entry.session.sessionId)
         val opened = try { entry.session.open(packet) } catch (e: SessionFailure) {
             return when (e.reason) {
                 SessionFailureReason.MESSAGE_EXPIRED -> FrameResult.RejectedExpired

@@ -70,9 +70,10 @@ de los mensajes va cifrado de extremo a extremo en todos los casos.
 
 ## Residuos honestos tras 5C
 
-1. `sessionId` constante en la cabecera de cada paquete de sesión: quien
-   observe frames enlaza los paquetes de una sesión. La identidad del
-   iniciador ya no va en claro desde la fase 5D (sealed sender).
+1. ~~`sessionId` constante en la cabecera~~: retirado en la fase 5D2; la
+   cabecera v2 lleva una etiqueta de enrutado rotativa por época, contador
+   y dirección, derivada del secreto de buzón. La identidad del iniciador
+   ya no va en claro desde la fase 5D (sealed sender).
 2. CLAIM del relé enlaza etiquetas con identidad ante el relé.
 3. UUID BLE fijo: presencia de Nexus detectable por radio cercana.
 4. Sin TLS: destinos y horarios visibles para la red.
@@ -83,10 +84,9 @@ de los mensajes va cifrado de extremo a extremo en todos los casos.
 - **Sealed sender**: la iniciación viaja en una envoltura cifrada para la
   preclave del receptor; la identidad del emisor va dentro, no en claro.
   El relé solo ve un blob opaco en el buzón de iniciación.
-- **Etiquetas de sesión por época/mensaje**: derivar la etiqueta de
-  enrutado del secreto de buzón por contador o época del ratchet, y
-  retirar el `sessionId` constante de la cabecera (o cifrar la cabecera
-  con la clave de mensaje), para que paquetes de una sesión no se enlacen.
+- **Etiquetas de sesión por época/mensaje** (hecho en 5D2): la etiqueta de
+  enrutado se deriva del secreto de buzón por época, contador y dirección,
+  y el `sessionId` constante ya no va en la cabecera.
 - **Reclamaciones no enlazables**: sustituir el CLAIM con identidad por
   una clave de reclamación rotativa por buzón/día, derivada del secreto de
   buzón, de modo que el relé verifique propiedad sin aprender la identidad

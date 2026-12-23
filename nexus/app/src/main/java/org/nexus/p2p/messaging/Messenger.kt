@@ -1530,7 +1530,10 @@ class Messenger(
         }
         val failedThisPass = HashSet<String>()
         for (item in items) {
-            if (clock() < item.nextTry) continue
+            // El backoff es reloj local de verdad, no el reloj de protocolo:
+            // con el reloj inyectado parado (tests) un fallo transitorio de
+            // TCP dejaba el item sin reintentar nunca.
+            if (System.currentTimeMillis() < item.nextTry) continue
             val contact = contact(item.contactId)
             if (contact == null && item.addresses.isEmpty()) continue
             val failKey = item.contactId + "/" + item.deviceKeyHex
@@ -1554,7 +1557,8 @@ class Messenger(
                     DeliveryOutcome.FAILED -> {
                         failedThisPass += failKey
                         item.attempts++
-                        item.nextTry = clock() + minOf(3_000L shl minOf(item.attempts, 7), 5 * 60_000L)
+                        item.nextTry = System.currentTimeMillis() +
+                            minOf(3_000L shl minOf(item.attempts - 1, 7), 5 * 60_000L)
                     }
                     DeliveryOutcome.TCP_ACCEPTED, DeliveryOutcome.RELAY_STORED -> {
                         item.transportState = if (outcome == DeliveryOutcome.TCP_ACCEPTED) 1 else 2
@@ -1566,7 +1570,8 @@ class Messenger(
                         }
                         if (item.awaitReceipt) {
                             item.attempts++
-                            item.nextTry = clock() + minOf(15L * 60_000 shl minOf(item.attempts - 1, 4), 6L * 3600_000)
+                            item.nextTry = System.currentTimeMillis() +
+                                minOf(15L * 60_000 shl minOf(item.attempts - 1, 4), 6L * 3600_000)
                         } else {
                             outbox.remove(item)
                         }

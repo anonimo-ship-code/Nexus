@@ -26,8 +26,8 @@ import org.nexus.desktop.DesktopEngine
 import org.nexus.p2p.messaging.MessengerListener
 
 /**
- * Nexus desktop GUI (fase D1): desblokeo, contactos, conversacion, enviar, mi
- * tarjeta. Conparte [DesktopEngine] con la CLI, asi k los dos abren el mismo vault
+ * Nexus desktop GUI (fase D2): desblokeo, contactos, conversacion, enviar, mi
+ * tarjeta i vinculacion con el movil (solicitud/respuesta en texto). Conparte [DesktopEngine] con la CLI, asi k los dos abren el mismo vault
  * (no a la vez: el archivo del vault todabia no tiene inter-process lock).
  * Grupos, backup/restore, imagen QR y pantallas de ajustes son fases de despues.
  */
@@ -97,6 +97,8 @@ private fun ChatScreen(engine: DesktopEngine, refresh: Int) {
     var cardText by remember { mutableStateOf<String?>(null) }
     var newCard by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    var linkText by remember { mutableStateOf<String?>(null) }
+    var linkResponse by remember { mutableStateOf("") }
     val contacts = m.contacts()
     val selected = contacts.firstOrNull { it.id == selectedId }
 
@@ -106,6 +108,41 @@ private fun ChatScreen(engine: DesktopEngine, refresh: Int) {
             Text("Huella: ${m.myFingerprint}", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { cardText = m.myCard().toText() }) { Text("Mi tarjeta") }
             cardText?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            val cert = m.myDeviceCertificate()
+            if (cert != null) {
+                Text(
+                    "Vinculado como «${cert.name}» a tu cuenta.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                TextButton(onClick = {
+                    status = try {
+                        val request = m.pairingRequest(
+                            "Ordenador", System.getProperty("os.name") ?: "Escritorio"
+                        )
+                        linkText = request.toText()
+                        "Enseña la solicitud a tu móvil en 10 minutos. Huella: ${request.fingerprint}"
+                    } catch (e: Exception) {
+                        "No se pudo crear la solicitud: ${e.message}"
+                    }
+                }) { Text("Vincular con mi móvil") }
+                linkText?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                OutlinedTextField(
+                    value = linkResponse,
+                    onValueChange = { linkResponse = it },
+                    label = { Text("Pegar respuesta del móvil") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = {
+                    status = try {
+                        val account = m.acceptPairing(linkResponse.trim())
+                        linkResponse = ""; linkText = null
+                        "Ordenador vinculado a la cuenta de ${account.alias}."
+                    } catch (e: Exception) {
+                        "Respuesta no válida: ${e.message}"
+                    }
+                }) { Text("Aceptar vinculación") }
+            }
             OutlinedTextField(
                 value = newCard,
                 onValueChange = { newCard = it },

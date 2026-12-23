@@ -5,8 +5,8 @@ Qué garantiza CI desde la fase 6 y qué no. Nexus sigue experimental.
 ## Fijado en 6A
 
 - **Actions por SHA completo** con comentario de versión (antes etiquetas
-  móviles `@v4`): checkout v4.4.0, setup-java v4.7.1, setup-android
-  v4.0.4 y upload-artifact v4.6.2. Un tag re-apuntado ya no cambia el
+  móviles `@v4`): checkout v5.1.0, setup-java v5.7.0, setup-android
+  v4.0.4 y upload-artifact v6.0.0. Un tag re-apuntado ya no cambia el
   código que corre con los secretos de firma. Dependabot propone las
   subidas por PR; nada se fusiona solo.
 - **Runner fijo** `ubuntu-24.04` en vez de `ubuntu-latest`, permisos
@@ -27,56 +27,59 @@ Qué garantiza CI desde la fase 6 y qué no. Nexus sigue experimental.
   es el manifiesto fuente, no el fusionado; una librería podría añadir
   permisos al fusionar sin que este test lo vea (ver 6B).
 
-## Residuos honestos tras 6A
+## Hecho en 6B
 
-1. Sin `verification-metadata.xml` ni lockfiles: las dependencias
-   Gradle se resuelven por versión desde google()/mavenCentral() sin
-   verificar hash. Una dependencia comprometida en el repositorio
-   entraría sin cambiar ningún hash revisado.
-2. Sin SBOM ni atestación de procedencia: el artefacto se liga al commit
-   por nombre y SHA256SUMS, pero no hay firma de procedencia (exige
-   permisos `id-token`/`attestations` de escritura que no se han querido
-   conceder al workflow que maneja la clave de firma).
-3. `nexus/tools/nexus-relay.jar` sigue siendo un binario opaco en el
-   repo: CI publica su hash por commit, pero no lo reconstruye desde
-   fuente, así que no se ha demostrado que corresponda al código.
+- **Relé desde fuente**: módulo JVM `:relay` que compila en su sitio las
+  mismas fuentes de la app (`relay/`, `transport/Transport.kt`,
+  `security/Wire.kt`, `security/Identity.kt`; `FrameResult` se movió de
+  `messaging` a `transport` para no arrastrar Models). La tarea
+  `relayJar` hace el fat-jar ejecutable
+  (`Main-Class: org.nexus.p2p.relay.RelayMainKt`, sin las firmas de
+  Bouncy Castle, orden y fechas fijos para hash reproducible). CI lo
+  compila, lo arranca como smoke test y lo mete en el artefacto y en
+  `SHA256SUMS.txt` en vez del binario de `tools/`. El JAR opaco de
+  `nexus/tools/` se retira del repo cuando el artefacto compilado esté
+  verificado en una ejecución en verde; hasta entonces no se usa.
+- **Manifiesto fusionado**: `nexus/tools/check_merged_manifest.py` corre
+  en CI sobre el manifiesto fusionado (release, o debug si no hay firma)
+  con la misma lista permitida de permisos y exportados que el
+  ManifestTest, más el permiso propio
+  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` de AndroidX. Un permiso o
+  un exportado que cuele una librería rompe CI.
+- **SBOM**: plugin CycloneDX 3.6.1 fijado en el build raíz; CI genera
+  `Nexus-app-SBOM.cdx.json` y `Nexus-relay-SBOM.cdx.json` desde el grafo
+  resuelto, los adjunta al artefacto y los cubre con `SHA256SUMS.txt`.
+- **Escaneo OSV**: workflow `osv.yml` separado, sin secretos de firma,
+  semanal y manual, con la action oficial de Google fijada por SHA
+  (v2.8.1) y resultados en Security > Code scanning. No bloquea la
+  compilación del APK. Ojo: OSV-Scanner lee lockfiles; hasta que se
+  commiteen los `gradle.lockfile` puede no encontrar paquetes Gradle.
+- **Verificación de dependencias, preparada**: workflow manual
+  `generar-verificacion.yml` que genera con Gradle
+  `verification-metadata.xml` (sha256) y los `gradle.lockfile` y los deja
+  como artefacto, sin commitear nada. `build.yml` ya usa
+  `--dependency-verification strict` automáticamente en cuanto el
+  metadata exista en el repo; sin él avisa y sigue.
+
+## Residuos honestos tras 6B
+
+1. **Verification metadata sin commitear todavía**: hay que lanzar
+   `generar-verificacion.yml`, revisar cada hash contra el repositorio
+   oficial y commitear el XML y los lockfiles; solo entonces la
+   verificación estricta y el escaneo OSV de Gradle son reales. Activar
+   dependency locking en los scripts va en ese mismo paso, con los
+   lockfiles ya presentes. No se ha fabricado ningún hash a mano.
+2. Sin atestación de procedencia: el artefacto se liga al commit por
+   nombre, BUILD-INFO, SBOM y SHA256SUMS, pero no hay firma de
+   procedencia (exige permisos `id-token`/`attestations` de escritura
+   que no se han querido conceder al workflow que maneja la clave de
+   firma).
+3. `nexus/tools/nexus-relay.jar` sigue en el repo hasta verificar el
+   artefacto compilado desde fuente; CI ya no lo publica.
 4. Kalyna-512/512-GCM sigue sin vectores oficiales DSTU en CI ni
-   contraste con segunda implementación (ver crypto-decision-record).
-5. Las actions fijadas son de la línea v4 (runtime Node 20 con avisos de
-   deprecación). Subir de major es un cambio aparte, vía Dependabot.
-
-## Diseño 6B (siguiente paso, no incluido)
-
-- **Verification metadata**: generar en una máquina con Gradle
-  `./gradlew --write-verification-metadata sha256` (y revisar cada hash
-  contra el repositorio oficial antes de commitear), activar dependency
-  locking y `--dependency-verification strict` en CI. No fabricar el
-  XML a mano.
-- **Relé desde fuente**: extraer un módulo JVM `:relay` en
-  `settings.gradle.kts` con plugin `org.jetbrains.kotlin.jvm` (misma
-  versión que el Android), fuentes `relay/`, `transport/Transport.kt`,
-  `security/Wire.kt` e `Identity.kt`, dependencia Bouncy Castle 1.86, y
-  tarea fat-jar con `Main-Class: org.nexus.p2p.relay.RelayMain`
-  excluyendo firmas `META-INF/*.SF|*.DSA|*.RSA`. Antes hay que mover
-  `FrameResult` de `messaging` a `transport` (o a un archivo propio sin
-  dependencias) para que el módulo no arrastre Models/Handshake. CI
-  compila el JAR, lo incluye en el artefacto y en SHA256SUMS; solo
-  entonces se retira el binario del repo y el README pasa a enlazar el
-  artefacto. No se hizo en 6A porque sin poder compilar localmente el
-  fat-jar (clases, stdlib, BC firmado) era el cambio con más riesgo de
-  romper CI de toda la fase.
-- **Manifiesto fusionado**: test o paso CI sobre
-  `app/build/intermediates/merged_manifests/release/AndroidManifest.xml`
-  con la misma lista permitida, para cazar permisos de librerías
-  (ZXing/AndroidX) tras cada actualización.
-- **SBOM**: plugin CycloneDX de Gradle con versión fijada y verificada,
-  generado en CI y adjunto al artefacto.
-- **Kalyna/DSTU**: vectores oficiales DSTU 7624:2014 para
-  Kalyna-512/512-GCM desde la fuente primaria (el estándar es de pago;
-  los vectores que circulan por webs de terceros no se han incorporado
-  sin verificar contra el texto oficial), contraste con una segunda
-  implementación independiente y límites por clave/nonce documentados.
-  Si no se puede validar el perfil, migrar a un AEAD estándar auditado.
-- **Escaneo**: Dependabot alerts activado en ajustes del repo y, si se
-  quiere OSV/Dependency Review en CI, action oficial fijada por SHA en
-  un workflow separado sin secretos de firma.
+   contraste con segunda implementación (el estándar es de pago y los
+   vectores de webs de terceros no se incorporan sin verificar contra
+   el texto oficial). Si no se puede validar el perfil, migrar a un
+   AEAD estándar auditado.
+5. Las alertas de Dependabot se activan a mano en los ajustes del repo
+   (Settings > Code security); ningún workflow puede hacerlo.

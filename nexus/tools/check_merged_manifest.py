@@ -15,6 +15,8 @@ PERMISOS_PERMITIDOS = {
     "BLUETOOTH", "BLUETOOTH_ADMIN", "ACCESS_FINE_LOCATION",
     "ACCESS_COARSE_LOCATION", "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE",
     "BLUETOOTH_CONNECT",
+    # Escaner QR de ZXing; declarado a proposito en el manifiesto fuente.
+    "CAMERA",
     # Lo añade androidx.core para receivers no exportados; es de la propia app.
     "org.nexus.p2p.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
@@ -22,6 +24,9 @@ PERMISOS_PERMITIDOS = {
 EXPORTADOS_PERMITIDOS = {
     "org.nexus.p2p.MainActivity",
     "org.nexus.p2p.BootReceiver",
+    # De androidx.profileinstaller (transitiva de androidx.core): exportado
+    # pero protegido con el permiso DUMP, solo el sistema puede llamarlo.
+    "androidx.profileinstaller.ProfileInstallReceiver",
 }
 
 

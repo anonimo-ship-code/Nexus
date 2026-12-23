@@ -41,9 +41,18 @@ def main(path):
         for el in root.iter(tag):
             if el.get(ANDROID + "exported") == "true":
                 exportados.add(el.get(ANDROID + "name", ""))
+    # La camara es solo pal escaner QR: si una libreria la marca como
+    # obligatoria al fusionar, los aparatos sin camara se quedan sin app.
+    features = {}
+    for el in root.iter("uses-feature"):
+        features[el.get(ANDROID + "name", "")] = el.get(ANDROID + "required", "true")
     print("Permisos en el manifiesto fusionado:", sorted(permisos))
     print("Componentes exportados:", sorted(exportados))
+    print("Features en el manifiesto fusionado:", features)
     fallos = []
+    for feature in ("android.hardware.camera", "android.hardware.camera.autofocus"):
+        if features.get(feature) != "false":
+            fallos.append(f"Feature {feature} debe ir required=false, va {features.get(feature)!r}")
     if permisos - PERMISOS_PERMITIDOS:
         fallos.append(f"Permisos fuera de la lista: {sorted(permisos - PERMISOS_PERMITIDOS)}")
     if exportados - EXPORTADOS_PERMITIDOS:

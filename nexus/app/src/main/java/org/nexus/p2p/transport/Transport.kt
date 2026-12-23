@@ -13,7 +13,6 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import org.nexus.p2p.messaging.FrameResult
 import org.nexus.p2p.security.Wire
 
 /** "tcp:host:port" (nodo directo) o "relay:host:port" (nodo store-and-forward). */

@@ -70,16 +70,21 @@ class TcpListener(private val port: Int, private val handler: (ByteArray) -> Fra
 
     // Con tope a proposito: un nodo de la LAN no deve poder crear hilos sin
     // limite ni quedarse sockets sin limite. Las conexiones que sobran se rechazan.
-    private val pool = ThreadPoolExecutor(
+    private fun newPool() = ThreadPoolExecutor(
         8, 8, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24),
         { r -> Thread(r, "nexus-tcp").apply { isDaemon = true } }
     )
+    private var pool = newPool()
     private val slots = Semaphore(MAX_CONNECTIONS)
     private val perIp = ConcurrentHashMap<String, Semaphore>()
+    // Sockets vivos, para poder cerrarlos al parar i k ningun hilo se kede
+    // procesando frames (i escribiendo el vault) despues del stop().
+    private val active = java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
     val boundPort: Int get() = server?.localPort ?: 0
 
     @Synchronized fun start() {
         if (server != null) return
+        if (pool.isShutdown) pool = newPool()
         val s = ServerSocket(port)
         server = s
         Thread({
@@ -105,12 +110,40 @@ class TcpListener(private val port: Int, private val handler: (ByteArray) -> Fra
         }, "nexus-tcp-accept").apply { isDaemon = true }.start()
     }
 
-    @Synchronized fun stop() {
-        server?.close()
-        server = null
+    /**
+     * Para de verdad: cierra el servidor i los sockets vivos i espera a k
+     * los hilos en vuelo terminen. Antes solo se cerraba el servidor i un
+     * handler podia seguir guardando en el vault despues de parar, pisando
+     * la instancia nueba de un reinicio. Con tope de espera para no colgar
+     * la UI si un handler se atasca.
+     */
+    fun stop() {
+        val s: ServerSocket?
+        val p: ThreadPoolExecutor
+        synchronized(this) {
+            s = server; server = null; p = pool
+        }
+        try { s?.close() } catch (_: Exception) { }
+        for (socket in active) try { socket.close() } catch (_: Exception) { }
+        p.shutdown()
+        try {
+            if (!p.awaitTermination(2, TimeUnit.SECONDS)) p.shutdownNow()
+        } catch (_: InterruptedException) {
+            p.shutdownNow()
+            Thread.currentThread().interrupt()
+        }
     }
 
     private fun serve(socket: Socket) {
+        active += socket
+        try {
+            serveInner(socket)
+        } finally {
+            active -= socket
+        }
+    }
+
+    private fun serveInner(socket: Socket) {
         socket.use {
             try {
                 socket.soTimeout = 15_000

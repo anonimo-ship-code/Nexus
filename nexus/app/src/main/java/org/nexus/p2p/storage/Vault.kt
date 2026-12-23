@@ -2,9 +2,6 @@ package org.nexus.p2p.storage
 
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import org.nexus.p2p.security.CryptoFailure
 import org.nexus.p2p.security.Hkdf
@@ -144,34 +141,24 @@ class Vault(private val file: File?, masterKey: ByteArray) {
     /**
      * Pone el temporal encima del vault sin pasar por ningun estado a
      * medias. Sin tocar android.* a proposito: este archivo tambien lo
-     * compila el core de desktop (D1), donde no ay Android. En Android 6-7
-     * java.nio.file no existe i salta LinkageError, i ai se cae al
+     * compila el core de desktop (D1), donde no ay Android. I sin
+     * referencias directas a java.nio.file tampoco: en Android eso es
+     * API 26 i el minimo es 23, asi k lint lo rechaza aunque en tiempo
+     * de ejecucion se cayera al renameTo. Por eso el move atomico va
+     * por reflexion (ver [nioMoveOver]): donde java.nio.file existe
+     * (Android 8+, desktop) se usa, i donde no (Android 6-7) se cae al
      * renameTo de toda la vida, k en Linux reemplaza atomicamente.
      */
     private fun moveOver(temp: File, target: File) {
-        try {
-            Files.move(
-                temp.toPath(), target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
-            )
-            return
-        } catch (_: AtomicMoveNotSupportedException) {
-            // Sigue abajo con el move normal.
-        } catch (_: LinkageError) {
-            // Android viejo sin java.nio.file: sigue abajo con renameTo.
-            if (renameOver(temp, target)) return
-            throw CryptoFailure("Could not write the vault.")
-        } catch (_: Exception) {
-            // Windows puede negarse al atomico con el destino presente:
-            // se prueba el move normal antes de darlo por perdido.
+        val mover = nioMoveOver
+        if (mover != null) {
+            // Primero atomico; si el sistema se niega (Windows con el
+            // destino presente, sistema de archivos sin atomico...) se
+            // prueba el move normal antes de darlo por perdido.
+            try { mover(temp, target, true); return } catch (_: Throwable) { }
+            try { mover(temp, target, false); return } catch (_: Throwable) { }
         }
-        try {
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: Exception) {
-            if (!renameOver(temp, target)) throw CryptoFailure("Could not write the vault.")
-        } catch (_: LinkageError) {
-            if (!renameOver(temp, target)) throw CryptoFailure("Could not write the vault.")
-        }
+        if (!renameOver(temp, target)) throw CryptoFailure("Could not write the vault.")
     }
 
     private fun renameOver(temp: File, target: File): Boolean {
@@ -182,3 +169,32 @@ class Vault(private val file: File?, masterKey: ByteArray) {
 }
 
 private const val GEN_KEY = "vaultGen"
+
+/**
+ * Files.move buscado por reflexion, o null si java.nio.file no existe
+ * en esta maquina (Android 6-7). Se busca una sola vez i se guarda: los
+ * commits del vault no tienen k pagar la busqueda cada vez. La funcion
+ * recibe temporal, destino i si el move tiene k ser atomico, i lanza
+ * lo k lance Files.move (envuelto por la reflexion); quien llama ya
+ * cae al move normal i al renameTo si algo sale mal.
+ */
+private val nioMoveOver: ((File, File, Boolean) -> Unit)? by lazy {
+    runCatching {
+        val filesClass = Class.forName("java.nio.file.Files")
+        val pathClass = Class.forName("java.nio.file.Path")
+        val copyOptionClass = Class.forName("java.nio.file.CopyOption")
+        val optionsClass = java.lang.reflect.Array.newInstance(copyOptionClass, 0).javaClass
+        val move = filesClass.getMethod("move", pathClass, pathClass, optionsClass)
+        val toPath = File::class.java.getMethod("toPath")
+        val standardClass = Class.forName("java.nio.file.StandardCopyOption")
+        val replaceExisting = standardClass.getField("REPLACE_EXISTING").get(null)
+        val atomicMove = standardClass.getField("ATOMIC_MOVE").get(null)
+        val mover: (File, File, Boolean) -> Unit = { temp, target, atomic ->
+            val options = java.lang.reflect.Array.newInstance(copyOptionClass, if (atomic) 2 else 1)
+            java.lang.reflect.Array.set(options, 0, replaceExisting)
+            if (atomic) java.lang.reflect.Array.set(options, 1, atomicMove)
+            move.invoke(null, toPath.invoke(temp), toPath.invoke(target), options)
+        }
+        mover
+    }.getOrNull()
+}

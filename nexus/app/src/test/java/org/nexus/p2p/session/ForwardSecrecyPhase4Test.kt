@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.nexus.p2p.messaging.ContactCard
-import org.nexus.p2p.messaging.FrameResult
+import org.nexus.p2p.transport.FrameResult
 import org.nexus.p2p.messaging.Messenger
 import org.nexus.p2p.security.IdentityVerifier
 import org.nexus.p2p.security.LocalIdentity

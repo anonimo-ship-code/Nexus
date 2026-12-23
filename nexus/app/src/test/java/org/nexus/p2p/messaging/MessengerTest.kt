@@ -31,7 +31,7 @@ class MessengerTest {
         b.addContact(a.myCard().toText())
     }
 
-    private fun waitFor(what: String, timeoutMs: Long = 8000, cond: () -> Boolean) {
+    private fun waitFor(what: String, timeoutMs: Long = 20000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (!cond()) {
             if (System.currentTimeMillis() > end) throw AssertionError("Timed out waiting for $what")
@@ -121,6 +121,9 @@ class MessengerTest {
             pair(alice, bob)
             alice.send(bob.myId, "antes")
             waitFor("bob gets it") { texts(bob, alice.myId) == listOf("antes") }
+            // Esperar el recibo antes de parar: si no, el stop pilla frames
+            // en vuelo i el reinicio depende de la carrera.
+            waitFor("alice sees DELIVERED") { alice.conversation(bob.myId).single().status == MessageStatus.DELIVERED }
         } finally { bob.stop() }
         assertFalse(String(file.readBytes(), Charsets.ISO_8859_1).contains("antes")) // solo ciphertext
 

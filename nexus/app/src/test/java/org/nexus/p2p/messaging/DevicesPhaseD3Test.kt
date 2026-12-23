@@ -17,11 +17,11 @@ class DevicesPhaseD3Test {
 
     private fun messenger(alias: String): Messenger {
         val m = Messenger(Vault(null, key), { listOf("127.0.0.1") }, clock)
-        m.updateSettings(alias, 0, listOf("relay.example:9000"), emptyList())
+        m.updateSettings(alias, 0, emptyList(), emptyList()) // solo TCP loopback: un rele inventado blokea el worker sondeando DNS
         return m
     }
 
-    private fun waitFor(what: String, timeoutMs: Long = 10000, cond: () -> Boolean) {
+    private fun waitFor(what: String, timeoutMs: Long = 20000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (!cond()) {
             if (System.currentTimeMillis() > end) throw AssertionError("Timed out waiting for $what")

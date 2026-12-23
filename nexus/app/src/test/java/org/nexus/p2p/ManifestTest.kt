@@ -61,6 +61,19 @@ class ManifestTest {
         assertTrue("Permissions outside allowlist: ${permissions - allowed}", allowed.containsAll(permissions))
     }
 
+    /** La camara es solo pal QR: sin ella la app se tiene k poder instalar igual. */
+    @Test
+    fun cameraFeatureStaysOptional() {
+        val nodes = manifest.getElementsByTagName("uses-feature")
+        val features = (0 until nodes.length).associate {
+            val el = nodes.item(it) as org.w3c.dom.Element
+            el.getAttributeNS(android, "name") to el.getAttributeNS(android, "required")
+        }
+        for (feature in listOf("android.hardware.camera", "android.hardware.camera.autofocus"))
+            assertTrue("$feature must be declared required=false, was ${features[feature]}",
+                features[feature] == "false")
+    }
+
     /** Fase 6: solo el launcher y el boot receiver estan exportados. */
     @Test
     fun onlyLauncherAndBootReceiverAreExported() {

@@ -17,6 +17,7 @@ import org.nexus.p2p.session.Session
 import org.nexus.p2p.session.SessionFailure
 import org.nexus.p2p.storage.Vault
 import org.nexus.p2p.transport.Address
+import org.nexus.p2p.transport.FrameResult
 import org.nexus.p2p.transport.Frames
 import org.nexus.p2p.transport.RelayClient
 

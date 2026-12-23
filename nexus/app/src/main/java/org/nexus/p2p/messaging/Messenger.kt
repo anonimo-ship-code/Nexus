@@ -1105,30 +1105,34 @@ class Messenger(
     }
 
     private fun outboundTag(card: ContactCard, item: OutboxItem): ByteArray? = synchronized(lock) {
-        if (item.isInit) inboxTag(card.identityKey) else sessions[item.sessionHex]?.session?.tagToPeer()
+        // 5D3: el buzon de iniciacion rota por dia; el de hoy es donde deposita
+        // kien abre sesion, i el dueño sondea ayer, hoy i mañana.
+        if (item.isInit) inboxTag(card.identityKey, clock())
+        else sessions[item.sessionHex]?.session?.tagToPeer()
     }
 
     fun interestTags(): List<ByteArray> {
         val deChat = synchronized(lock) {
-            sessions.values.flatMap { it.session.tagsToMe() } + inboxTag(identity.signingPublicKey)
+            sessions.values.flatMap { it.session.tagsToMe() } + inboxTags()
         }
         return deChat + nodoCopias.etiquetasInteres()
     }
 
     fun poll() {
-        val (relays, mailboxes, owner, signer) = synchronized(lock) {
-            val inbox = inboxTag(identity.signingPublicKey)
-            val boxes = sessions.values.flatMap { it.session.tagsToMe() }.map { it to false } + (inbox to true)
-            PollContext(relayAddresses(), boxes, identity.signingPublicKey, identity::sign)
+        val (relays, mailboxes) = synchronized(lock) {
+            val boxes = sessions.values.flatMap { it.session.tagsToMe() } + inboxTags()
+            PollContext(relayAddresses(), boxes)
         }
         // Fase 5C: orden mezclado para que los relays no puedan enlazar buzones por una
-        // secuencia fija de consultas del mismo cliente.
-        for (relay in relays.shuffled(random)) for ((tag, inbox) in mailboxes.shuffled(random)) {
-            val claimExpiry = clock() + if (inbox) 30L * 24 * 3600_000 else 48L * 3600_000
-            if (!RelayClient.claim(relay, tag, inbox, owner, claimExpiry, signer)) continue
+        // secuencia fija de consultas del mismo cliente. Fase 5D3: cada buzon
+        // se reclama con su clave efimera, nunca con la identidad.
+        for (relay in relays.shuffled(random)) for (tag in mailboxes.shuffled(random)) {
+            val claimKey = identity.relayClaimKey(tag)
+            val claimExpiry = clock() + 48L * 3600_000
+            if (!RelayClient.claim(relay, tag, claimKey.signingPublicKey, claimExpiry, claimKey::sign)) continue
             var cursor = 0L
             while (true) {
-                val page = RelayClient.fetch2(relay, tag, cursor, FETCH_PAGE_BYTES, clock(), signer) ?: break
+                val page = RelayClient.fetch2(relay, tag, cursor, FETCH_PAGE_BYTES, clock(), claimKey::sign) ?: break
                 if (page.blobs.isEmpty()) break
                 val deletable = ArrayList<Long>()
                 for ((seq, blob) in page.blobs) {
@@ -1138,7 +1142,7 @@ class Messenger(
                         FrameResult.RejectedUnknown, FrameResult.InternalError -> Unit
                     }
                 }
-                if (deletable.isNotEmpty()) RelayClient.delete2(relay, tag, deletable, clock(), signer)
+                if (deletable.isNotEmpty()) RelayClient.delete2(relay, tag, deletable, clock(), claimKey::sign)
                 cursor = page.nextCursor
                 if (!page.hasMore) break
             }
@@ -1147,19 +1151,31 @@ class Messenger(
 
     private class PollContext(
         val relays: List<Address>,
-        val mailboxes: List<Pair<ByteArray, Boolean>>,
-        val owner: ByteArray,
-        val signer: (ByteArray) -> ByteArray
+        val mailboxes: List<ByteArray>
     ) {
         operator fun component1() = relays
         operator fun component2() = mailboxes
-        operator fun component3() = owner
-        operator fun component4() = signer
     }
 
-    private fun inboxTag(identityKey: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-512").run {
-        update(Wire.ascii("NEXUS/v1/inbox")); digest(identityKey).copyOf(16)
+    /**
+     * Fase 5D3: etiqueta de buzon de iniciacion rotativa por dia, derivada de
+     * la clave publica del receptor (la tarjeta la trae, sin regenerar QR).
+     * Kien tiene la tarjeta puede derivar la de hoy i depositar, pero el rele
+     * ya no ve un buzon fijo enlazable a una identidad para siempre, i el
+     * claim va con clave efimera. Se sondea ayer (relojes i depositos de
+     * anoche), hoy i mañana (pre-reclamar antes k un okupa).
+     */
+    private fun inboxTags(): List<ByteArray> {
+        val now = clock()
+        return listOf(-DAY_MILLIS, 0L, DAY_MILLIS).map { inboxTag(identity.signingPublicKey, now + it) }
     }
+
+    private fun inboxTag(identityKey: ByteArray, timeMillis: Long): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-512").run {
+            update(Wire.ascii("NEXUS/v3/inbox/${timeMillis / DAY_MILLIS}"))
+            digest(identityKey).copyOf(16)
+        }
+
 
     // ---------------------------------------------------------------- copia de seguridad
 
@@ -1262,6 +1278,7 @@ const val GROUP_UPDATE: Byte = 4
         const val REKEY_ACCEPT: Byte = 6
         const val REKEY_CONFIRM: Byte = 7
         const val FETCH_PAGE_BYTES = 1024 * 1024
+        const val DAY_MILLIS = 86_400_000L
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
         // Topes anti-DoS de la fase 2 (mirar docs/dos-limits.md).
         const val MAX_TEXT_CHARS = 16_000

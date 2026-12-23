@@ -24,7 +24,7 @@ class ManifestTest {
         for (needed in listOf(
             "INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
             "FOREGROUND_SERVICE_CONNECTED_DEVICE", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED",
-            "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT"
+            "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT", "CAMERA"
         )) assertTrue("Missing permission $needed", needed in permissions)
     }
 
@@ -54,7 +54,8 @@ class ManifestTest {
             "INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
             "FOREGROUND_SERVICE_CONNECTED_DEVICE", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED",
             "BLUETOOTH", "BLUETOOTH_ADMIN", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION",
-            "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT"
+            "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT",
+            "CAMERA" // escaner QR de ZXing, declarado a proposito desde la 6B
         )
         val permissions = names("uses-permission").map { it.removePrefix("android.permission.") }.toSet()
         assertTrue("Permissions outside allowlist: ${permissions - allowed}", allowed.containsAll(permissions))

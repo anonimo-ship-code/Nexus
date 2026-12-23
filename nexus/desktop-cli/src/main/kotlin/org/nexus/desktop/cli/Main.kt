@@ -43,7 +43,41 @@ private fun run(engine: DesktopEngine, opts: Options) {
             println("Huella: ${m.myFingerprint}")
             println("Relés: ${m.settings().relays.joinToString().ifEmpty { "(ninguno: añade --relays host:puerto)" }}")
         }
-        "card" -> println(if (opts.has("qr")) m.myCard().toQrText() else m.myCard().toText())
+        "card" -> println(
+            when {
+                opts.has("account") -> m.myAccountCard().toText()
+                opts.has("qr") -> m.myCard().toQrText()
+                else -> m.myCard().toText()
+            }
+        )
+        "link-request" -> {
+            val name = opts.flag("name") ?: "Ordenador"
+            val platform = System.getProperty("os.name") ?: "Escritorio"
+            val request = m.pairingRequest(name, platform)
+            println("Huella de este ordenador: ${request.fingerprint}")
+            println("Enseña este QR/texto a tu móvil (Ajustes > Dispositivos > Vincular) en 10 minutos:")
+            println(if (opts.has("qr")) request.toQrText() else request.toText())
+        }
+        "link-accept" -> {
+            val text = opts.positional.getOrNull(0)
+                ?: opts.flag("file")?.let { File(it).readText() }
+                ?: error("Uso: nexus link-accept <respuesta> | --file respuesta.txt")
+            val account = m.acceptPairing(text.trim())
+            println("Ordenador vinculado a la cuenta de ${account.alias} (${account.contactId}).")
+            println("Dispositivos de la cuenta: ${account.devices.joinToString { it.name }}")
+        }
+        "devices" -> {
+            val cert = m.myDeviceCertificate()
+            if (cert != null) {
+                println("Este ordenador está vinculado como «${cert.name}» a la cuenta ${m.accountId}.")
+                println("Certificado hasta: ${java.util.Date(cert.expiresAtMillis)}")
+            } else {
+                val linked = m.linkedDevices()
+                println("Este aparato es el principal de la cuenta ${m.accountId}.")
+                if (linked.isEmpty()) println("(sin ordenadores vinculados)")
+                linked.forEach { println("- ${it.name}") }
+            }
+        }
         "add-contact" -> {
             val text = opts.positional.getOrNull(0)
                 ?: opts.flag("file")?.let { File(it).readText() }
@@ -197,18 +231,21 @@ private class Options(
             return Options(command, positional, flags)
         }
 
-        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir")
+        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir", "name")
     }
 }
 
 private fun printUsage() {
     println(
         """
-        Nexus Desktop CLI (D1) — compatible con Nexus Android (tarjeta v2, sealed sender)
+        Nexus Desktop CLI (D2) — compatible con Nexus Android (tarjetas v2/v3, sealed sender)
 
         Uso: nexus [--data carpeta] <comando> [opciones]
           init --alias Nombre --relays host:puerto[,host2:puerto]   crear/abrir identidad
-          card [--qr]                                               tu tarjeta (texto o QR)
+          card [--qr] [--account]                                   tu tarjeta v2 (o v3 con --account)
+          link-request [--name Nombre] [--qr]                       pedir vincularse a tu móvil
+          link-accept <respuesta> | --file respuesta.txt            aceptar la respuesta del móvil
+          devices                                                   estado de vinculación
           add-contact <tarjeta> | --file tarjeta.txt                añadir contacto
           contacts                                                  listar contactos
           send <id|alias> <texto> [--wait segundos]                 enviar (relé/TCP)

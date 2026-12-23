@@ -101,7 +101,13 @@ class Messenger(
     ) {
         @Volatile var meshedAt = 0L
         @Volatile var attempts = 0
+        // Dos relojes i no mezclarlos: nextTry es el backoff local tras un
+        // fallo de transporte i va con el reloj real (con el inyectado parado
+        // en tests no se reintentaba nunca); receiptRetryAt es el reenvio por
+        // falta de recibo E2E i va con el reloj de protocolo, como la
+        // caducidad del mensaje.
         @Volatile var nextTry = 0L
+        @Volatile var receiptRetryAt = 0L
         /** 0 = en cola, 1 = aceptado por TCP directo, 2 = guardado en relay/mesh. Nunca "entregado". */
         @Volatile var transportState = 0
     }
@@ -647,7 +653,7 @@ class Messenger(
         if (accountCard.generation > highestGenerationSeen(accountCard.contactId)) {
             vault.put("cardGen/${accountCard.contactId}", Wire.longBytes(accountCard.generation))
         }
-        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 }
+        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0; it.receiptRetryAt = 0 }
         listener?.onContactsChanged()
         return contact
     }
@@ -690,7 +696,7 @@ class Messenger(
         if (card.generation > highestGenerationSeen(card.contactId)) {
             vault.put("cardGen/${card.contactId}", Wire.longBytes(card.generation))
         }
-        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0 } // direcciones nuevas: reintentar ya
+        outbox.filter { it.contactId == contact.id }.forEach { it.nextTry = 0; it.receiptRetryAt = 0 } // direcciones nuevas: reintentar ya
         listener?.onContactsChanged()
         return contact
     }
@@ -1265,6 +1271,7 @@ class Messenger(
                             pending.session.makeRekeyOffer(force = true)?.let { offer ->
                                 enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null,
                                     entryOverride = pending, target = deviceFor(contact, pending.deviceKey))
+                                poke() // sin esto el worker dormido no la manda asta el siguiente sondeo
                             }
                         }
                     } else {
@@ -1492,7 +1499,22 @@ class Messenger(
                 // reparacion, acotados por sus ritmos. Sin servicio nuevo.
                 try { nodoCopias.trabajoPeriodico() } catch (_: Exception) { }
                 // Fase 5C: ritmo de consulta con jitter, sin huella fija de 3 s.
-                synchronized(lock) { if (!wake && running) try { lock.wait(PollPolicy.nextDelayMillis(random.nextDouble())) } catch (_: InterruptedException) { }; wake = false }
+                // Pero el sueño no puede pasar del proximo reintento del
+                // outbox: el backoff idle llega a 300 s i un fallo transitorio
+                // de TCP dejaba el mensaje sin reintentar asta mucho despues
+                // de cuando tocaba (en el test D3, mas alla de la espera).
+                synchronized(lock) {
+                    if (!wake && running) {
+                        var delay = PollPolicy.nextDelayMillis(random.nextDouble())
+                        val nowReal = System.currentTimeMillis()
+                        val nextRetry = outbox
+                            .filter { it.nextTry > nowReal }
+                            .minOfOrNull { it.nextTry }
+                        if (nextRetry != null) delay = minOf(delay, nextRetry - nowReal)
+                        try { lock.wait(delay.coerceAtLeast(1L)) } catch (_: InterruptedException) { }
+                    }
+                    wake = false
+                }
             }
         }, "nexus-worker").apply { isDaemon = true; start() }
     }
@@ -1530,10 +1552,12 @@ class Messenger(
         }
         val failedThisPass = HashSet<String>()
         for (item in items) {
-            // El backoff es reloj local de verdad, no el reloj de protocolo:
-            // con el reloj inyectado parado (tests) un fallo transitorio de
-            // TCP dejaba el item sin reintentar nunca.
+            // El backoff tras un fallo es reloj local de verdad, no el de
+            // protocolo: con el inyectado parado (tests) un fallo transitorio
+            // de TCP dejaba el item sin reintentar nunca. El reenvio por falta
+            // de recibo E2E si va con el de protocolo, como la caducidad.
             if (System.currentTimeMillis() < item.nextTry) continue
+            if (item.awaitReceipt && item.transportState != 0 && clock() < item.receiptRetryAt) continue
             val contact = contact(item.contactId)
             if (contact == null && item.addresses.isEmpty()) continue
             val failKey = item.contactId + "/" + item.deviceKeyHex
@@ -1557,6 +1581,7 @@ class Messenger(
                     DeliveryOutcome.FAILED -> {
                         failedThisPass += failKey
                         item.attempts++
+                        item.receiptRetryAt = 0
                         item.nextTry = System.currentTimeMillis() +
                             minOf(3_000L shl minOf(item.attempts - 1, 7), 5 * 60_000L)
                     }
@@ -1570,7 +1595,8 @@ class Messenger(
                         }
                         if (item.awaitReceipt) {
                             item.attempts++
-                            item.nextTry = System.currentTimeMillis() +
+                            item.nextTry = 0
+                            item.receiptRetryAt = clock() +
                                 minOf(15L * 60_000 shl minOf(item.attempts - 1, 4), 6L * 3600_000)
                         } else {
                             outbox.remove(item)

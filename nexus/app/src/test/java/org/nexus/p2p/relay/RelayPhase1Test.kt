@@ -47,14 +47,14 @@ class RelayPhase1Test {
             val attacker = LocalIdentity.generate()
             val tag = inboxTag(owner.signingPublicKey)
             assertTrue(RelayClient.put(a, tag, 3600, byteArrayOf(9, 9, 9)))
-            assertTrue(RelayClient.claim(a, tag, true, owner.signingPublicKey, now + 86_400_000, owner::sign))
+            assertTrue(RelayClient.claim(a, tag, owner.signingPublicKey, now + 86_400_000, owner::sign))
 
             // el GET destructibo de v1 esta muerto y no borra nada.
             assertEquals(2, rawCall(a, byteArrayOf(RelayClient.GET) + tag)[0].toInt())
             // el FETCH sin autenticar de v1 se rechaza si la tag ya esta reclamada.
             assertTrue(RelayClient.fetch(a, tag).isEmpty())
             // El atacante no puede reclamar el inbox de la victima ni acer fetch/delete con su propia clave.
-            assertFalse(RelayClient.claim(a, tag, true, attacker.signingPublicKey, now + 86_400_000, attacker::sign))
+            assertFalse(RelayClient.claim(a, tag, attacker.signingPublicKey, now + 86_400_000, attacker::sign))
             assertNull(RelayClient.fetch2(a, tag, 0, 65_536, now, attacker::sign))
             assertEquals(-1, RelayClient.delete2(a, tag, listOf(1), now, attacker::sign))
 
@@ -66,19 +66,24 @@ class RelayPhase1Test {
     }
 
     @Test
-    fun inboxClaimOverridesASquattingSessionClaim() {
+    fun firstClaimWinsUntilItExpires() {
+        // 5D3: sin identidad en el claim ya no hay reclamacion de inbox
+        // berificable k gane a un okupa; el primer claim gana asta caducar
+        // i despues el dueño reclama con su clave efimera. Las etiquetas
+        // rotan a diario i el cliente pre-reclama la de mañana.
         val relay = RelayServer(0, clock = clock).also(RelayServer::start)
         try {
             val a = Address("relay", "127.0.0.1", relay.boundPort)
             val owner = LocalIdentity.generate()
             val attacker = LocalIdentity.generate()
             val tag = inboxTag(owner.signingPublicKey)
-            // El atacante reclama antes la tag del inbox de la victima como mailbox de "session".
-            assertTrue(RelayClient.claim(a, tag, false, attacker.signingPublicKey, now + 86_400_000, attacker::sign))
-            // Gana la reclamacion berificable del inbox del dueño de verdad.
-            assertTrue(RelayClient.claim(a, tag, true, owner.signingPublicKey, now + 86_400_000, owner::sign))
+            assertTrue(RelayClient.claim(a, tag, attacker.signingPublicKey, now + 3600_000, attacker::sign))
+            val claimKey = owner.relayClaimKey(tag)
+            assertFalse(RelayClient.claim(a, tag, claimKey.signingPublicKey, now + 86_400_000, claimKey::sign))
+            now += 3600_001
+            assertTrue(RelayClient.claim(a, tag, claimKey.signingPublicKey, now + 86_400_000, claimKey::sign))
             assertNull(RelayClient.fetch2(a, tag, 0, 65_536, now, attacker::sign))
-            assertTrue(RelayClient.fetch2(a, tag, 0, 65_536, now, owner::sign) != null)
+            assertTrue(RelayClient.fetch2(a, tag, 0, 65_536, now, claimKey::sign) != null)
         } finally { relay.stop() }
     }
 
@@ -89,7 +94,7 @@ class RelayPhase1Test {
             val a = Address("relay", "127.0.0.1", relay.boundPort)
             val owner = LocalIdentity.generate()
             val tag = ByteArray(16) { it.toByte() }
-            assertTrue(RelayClient.claim(a, tag, false, owner.signingPublicKey, now + 86_400_000, owner::sign))
+            assertTrue(RelayClient.claim(a, tag, owner.signingPublicKey, now + 86_400_000, owner::sign))
             val payload = ByteArray(40_000) { 7 }
             repeat(5) { assertTrue(RelayClient.put(a, tag, 3600, payload)) }
 
@@ -123,13 +128,13 @@ class RelayPhase1Test {
             val a = Address("relay", "127.0.0.1", relay.boundPort)
             val owner = LocalIdentity.generate()
             val tag = ByteArray(16) { 3 }
-            assertTrue(RelayClient.claim(a, tag, false, owner.signingPublicKey, now + 86_400_000, owner::sign))
+            assertTrue(RelayClient.claim(a, tag, owner.signingPublicKey, now + 86_400_000, owner::sign))
 
             // Montar a mano una peticion FETCH2 y repetirla tal cual.
             val relayId = Wire.utf8("127.0.0.1:${relay.boundPort}")
             val nonce = ByteArray(16) { 5 }
             val signed = Wire.concat(
-                Wire.ascii("NEXUS/v2/relay-fetch"), tag, Wire.longBytes(0),
+                Wire.ascii("NEXUS/v3/relay-fetch"), tag, Wire.longBytes(0),
                 Wire.intBytes(65_536), Wire.longBytes(now), nonce, relayId
             )
             val request = byteArrayOf(RelayClient.FETCH2) + tag + Wire.longBytes(0) +

@@ -27,6 +27,24 @@ class LocalIdentity private constructor(
 
     fun exportSeed(): ByteArray = signingKey.encoded
 
+    /**
+     * Fase 5D3: clave de reclamacion de un buzon del rele, derivada de la
+     * seed de identidad i de la etiqueta del buzon. El rele solo ve esta
+     * clave publica efimera: no es la identidad, no se puede enlazar con
+     * ella ni con la de otro buzon o otro dia (la etiqueta rota), i solo
+     * quien tiene la seed puede derivarla, asi k okupar el buzon de otro
+     * sigue sin valer. No sale de la seed nada mas: HKDF con sal = etiqueta.
+     */
+    fun relayClaimKey(tag: ByteArray): LocalIdentity {
+        val seed = Hkdf.sha512(
+            signingKey.encoded, tag, Wire.ascii("NEXUS/v3/relay-claim-key"), 32
+        )
+        val id = Hkdf.sha512(
+            signingKey.encoded, tag, Wire.ascii("NEXUS/v3/relay-claim-id"), ID_BYTES
+        )
+        return restore(id, seed)
+    }
+
     companion object {
         const val ID_BYTES = 16
         private val random = SecureRandom()

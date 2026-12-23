@@ -241,9 +241,16 @@ class ChatMessage(
     val timestamp: Long,
     var status: MessageStatus
 ) {
+    /**
+     * D3: id de la copia en el cable k llego a este aparato, si difiere del
+     * id comun del mensaje. Los recibos de lectura lo nombran a el. Vacio
+     * en mensajes viejos i en los propios.
+     */
+    var wireId: String = ""
+
     fun toBytes(): ByteArray = Wire.concat(
         Wire.utf8(id), byteArrayOf(if (outgoing) 1 else 0), Wire.utf8(senderId), Wire.utf8(text),
-        Wire.longBytes(timestamp), byteArrayOf(status.ordinal.toByte())
+        Wire.longBytes(timestamp), byteArrayOf(status.ordinal.toByte()), Wire.utf8(wireId)
     )
 
     companion object {
@@ -252,7 +259,7 @@ class ChatMessage(
             return ChatMessage(
                 Wire.string(f[0]), f[1][0].toInt() == 1, Wire.string(f[2]), Wire.string(f[3]),
                 Wire.toLong(f[4]), MessageStatus.values()[f[5][0].toInt()]
-            )
+            ).also { if (f.size > 6) it.wireId = Wire.string(f[6]) }
         }
     }
 }

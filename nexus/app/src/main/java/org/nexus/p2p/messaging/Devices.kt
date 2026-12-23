@@ -26,8 +26,8 @@ import org.nexus.p2p.session.PrekeyBundle
  * La tarjeta v3 (nexus3:/NEXUS3:) lista los dispositivos de la cuenta,
  * firmada entera por la primaria. Las v2 se siguen leyendo como cuenta de
  * un solo dispositivo i se siguen publicando para clientes viejos: en D2
- * el envio todabia va al primario (el fan-out por dispositivo es D3), asi
- * k vincular no rompe ni sesiones ni grupos ni el rele.
+ * desde D3 el envio hace fan-out por dispositivo con sesiones por par de
+ * aparatos; la v2 sigue siendo la vista de un solo dispositivo.
  */
 class DeviceCertificate(
     val accountKey: ByteArray,

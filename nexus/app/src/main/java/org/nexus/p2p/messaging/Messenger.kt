@@ -83,12 +83,21 @@ class Messenger(
     private val transporteCopiasRef = transporteCopias
     private val semillaCopiasRef = semillaCopias
 
-    private class SessionEntry(val contactId: String, val session: Session, var init: ByteArray?)
+    // D3: la sesion es por par de dispositivos: contactId es la cuenta i
+    // deviceKey el aparato concreto de esa cuenta (o de la mia, en copias).
+    private class SessionEntry(
+        val contactId: String, val deviceKey: ByteArray, val session: Session, var init: ByteArray?
+    )
     private class OutboxItem(
         val contactId: String, val frame: ByteArray, val expiresAt: Long, val sessionHex: String,
         val isInit: Boolean, val conversationId: String, val chatMessageId: String,
         /** Los textos 1:1 se quedan en cola asta el recibo E2E; los frames de control no. */
-        val awaitReceipt: Boolean = false
+        val awaitReceipt: Boolean = false,
+        // D3: a k dispositivo concreto va esta copia, por donde, i su id en
+        // el cable (distinto por copia; chatMessageId es el comun).
+        val deviceKeyHex: String = "",
+        val addresses: List<String> = emptyList(),
+        val wireMessageId: String = ""
     ) {
         @Volatile var meshedAt = 0L
         @Volatile var attempts = 0
@@ -199,8 +208,11 @@ class Messenger(
             if (clock() - session.createdAtMillis > Session.MAX_SESSION_AGE_MILLIS) {
                 session.close(); vault.delete(name) // las sesiones muertas no resucitan
             } else {
+                val accountId = Wire.string(f[0])
+                val deviceKey = if (f.size > 3 && f[3].size == 32) f[3]
+                    else contactMap[accountId]?.card?.identityKey ?: ByteArray(32)
                 sessions[Wire.hex(session.sessionId)] =
-                    SessionEntry(Wire.string(f[0]), session, f[2].takeIf { it.isNotEmpty() })
+                    SessionEntry(accountId, deviceKey, session, f[2].takeIf { it.isNotEmpty() })
             }
         }
         for (name in vault.names("chat/")) {
@@ -226,7 +238,14 @@ class Messenger(
                     item.transportState = f[8][0].toInt()
                     item.attempts = Wire.toInt(f[9])
                 }
-                outbox += item
+                outbox += if (f.size > 12) OutboxItem(
+                    item.contactId, item.frame, item.expiresAt, item.sessionHex, item.isInit,
+                    item.conversationId, item.chatMessageId, item.awaitReceipt,
+                    Wire.string(f[10]),
+                    Wire.string(f[11]).split("\n").filter { it.isNotBlank() },
+                    Wire.string(f[12])
+                ).also { it.transportState = item.transportState; it.attempts = item.attempts }
+                else item
             }
         }
     }
@@ -276,7 +295,7 @@ class Messenger(
     private fun savePrekeys() = vault.put("prekeys", Wire.concat(prekeys.map { Wire.concat(Wire.longBytes(it.createdAt), it.prekeys.toBytes(), Wire.longBytes(it.deleteAfter)) }))
     private fun saveContact(c: Contact) = vault.put("contact/${c.id}", c.toBytes())
     private fun saveSession(hex: String) = sessions[hex]?.let {
-        vault.put("session/$hex", Wire.concat(Wire.utf8(it.contactId), it.session.export(), it.init ?: ByteArray(0)))
+        vault.put("session/$hex", Wire.concat(Wire.utf8(it.contactId), it.session.export(), it.init ?: ByteArray(0), it.deviceKey))
     }
     private fun saveChat(conv: String) = vault.put("chat/$conv", Wire.concat((conversations[conv] ?: arrayListOf()).map { it.toBytes() }))
     private fun saveGroup(g: GroupRecord) = vault.put("group/${g.state.idHex}", Wire.concat(g.state.toBytes(), byteArrayOf(if (g.left) 1 else 0), byteArrayOf(if (g.pending) 1 else 0)))
@@ -285,7 +304,8 @@ class Messenger(
             Wire.utf8(it.contactId), it.frame, Wire.longBytes(it.expiresAt), Wire.utf8(it.sessionHex),
             byteArrayOf(if (it.isInit) 1 else 0), Wire.utf8(it.conversationId), Wire.utf8(it.chatMessageId),
             byteArrayOf(if (it.awaitReceipt) 1 else 0), byteArrayOf(it.transportState.toByte()),
-            Wire.intBytes(it.attempts)
+            Wire.intBytes(it.attempts), Wire.utf8(it.deviceKeyHex),
+            Wire.utf8(it.addresses.joinToString("\n")), Wire.utf8(it.wireMessageId)
         )
     }))
 
@@ -582,7 +602,7 @@ class Messenger(
             return@synchronized upsertAccountContact(accountCard)
         }
         val card = ContactCard.fromAnyText(cardText)
-        require(card.contactId != myId) { "That is your own card." }
+        require(card.contactId != accountId) { "That is your own card." }
         if (!allowPrivateAddresses && card.privateAddresses.isNotEmpty()) {
             throw IllegalArgumentException("PRIVATE_ADDRESSES:" + card.privateAddresses.joinToString(","))
         }
@@ -683,7 +703,7 @@ class Messenger(
         contactMap.remove(id)
         vault.delete("contact/$id")
         sessions.entries.filter { it.value.contactId == id }.forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
-        outbox.removeAll { it.contactId == id }; saveOutbox()
+        outbox.removeAll { it.contactId == id || (it.conversationId == id && it.contactId.startsWith("self:")) }; saveOutbox()
         if (deleteHistory) {
             conversations.remove(id)
             vault.delete("chat/$id")
@@ -728,25 +748,168 @@ class Messenger(
         listener?.onMessageUpdated(conv, msg)
     }
 
-    /** Encola un texto para [contactId]; la entrega se hace en segundo plano. */
+    /**
+     * Encola un texto para [contactId]. D3: una copia cifrada por
+     * dispositivo del destinatario (maximo 5, sesion por par de aparatos)
+     * mas una copia para mis otros dispositivos, todas con el mismo id de
+     * mensaje. El 1:1 de siempre contra una tarjeta v2 no cambia de
+     * formato: un cliente viejo ni se entera.
+     */
     fun send(contactId: String, text: String): ChatMessage = synchronized(lock) {
         require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
         requireOutboxRoom()
         val contact = contactMap[contactId] ?: throw IllegalArgumentException("Unknown contact.")
-        val id = enqueue(contact, byteArrayOf(TEXT) + Wire.utf8(text), contactId, null)
-        val msg = ChatMessage(id, true, myId, text, clock(), MessageStatus.QUEUED)
+        val devices = recipientDevices(contact)
+        val own = ownOtherDevices()
+        val now = clock()
+        if (devices.size == 1 && own.isEmpty() && linkedCertificate == null) {
+            val id = enqueue(contact, byteArrayOf(TEXT) + Wire.utf8(text), contactId, null)
+            val msg = ChatMessage(id, true, accountId, text, now, MessageStatus.QUEUED)
+            addMessage(contactId, msg)
+            poke()
+            return@synchronized msg
+        }
+        val chatIdBytes = ByteArray(16).also(random::nextBytes)
+        val chatId = Wire.hex(chatIdBytes)
+        val payload = byteArrayOf(TEXT2) + Wire.concat(chatIdBytes, Wire.longBytes(now), Wire.utf8(text))
+        var queued = 0
+        var lastError: Exception? = null
+        for (device in devices) {
+            try {
+                enqueue(
+                    deviceContact(contact, device), payload, contactId, chatId,
+                    awaitReceiptOverride = true
+                )
+                queued++
+            } catch (e: Exception) { lastError = e }
+        }
+        if (queued == 0) throw lastError ?: IllegalArgumentException("Unknown contact.")
+        // Copia para mis otros aparatos: k el mensaje aparezca tambien alli.
+        // Sin recibo: sale de la cola al aceptarla el transporte o el rele.
+        val cardKind: Byte
+        val cardBytes: ByteArray
+        when {
+            contact.accountCard != null -> { cardKind = 3; cardBytes = contact.accountCard!!.toBytes() }
+            contact.card.signature.isNotEmpty() -> { cardKind = 2; cardBytes = contact.card.toBytes() }
+            else -> { cardKind = 0; cardBytes = ByteArray(0) }
+        }
+        val selfPayload = byteArrayOf(SELF_COPY) + Wire.concat(
+            Wire.utf8(contactId), Wire.utf8(contact.alias), chatIdBytes,
+            Wire.longBytes(now), Wire.utf8(text), byteArrayOf(cardKind), cardBytes
+        )
+        for (device in own) {
+            try {
+                enqueue(
+                    selfContact(device), selfPayload, contactId, chatId,
+                    sessionAccountId = accountId, awaitReceiptOverride = false
+                )
+            } catch (_: Exception) { /* un aparato mio caducado no bloquea el envio */ }
+        }
+        val msg = ChatMessage(chatId, true, accountId, text, now, MessageStatus.QUEUED)
         addMessage(contactId, msg)
         poke()
         msg
+    }
+
+    /** Dispositivos del destinatario a los k se puede mandar ahora (maximo 5). */
+    private fun recipientDevices(contact: Contact): List<LinkedDevice> {
+        val now = clock()
+        val all = contact.accountCard?.devices
+            ?: listOf(LinkedDevice(null, contact.card.bundle, contact.card.addresses))
+        val usable = all.filter { device ->
+            val cert = device.certificate
+            (device.isPrimary || (cert != null && cert.isValidAt(now) &&
+                cert.revocationEpoch == (contact.accountCard?.revocationEpoch ?: 0L))) &&
+                (activeSession(contact.id, device.deviceKey) != null || device.bundle.isUsableAt(now))
+        }
+        // Si ninguno sirve, se intenta el primario para k el error sea el de siempre.
+        return (usable.ifEmpty { all.filter { it.isPrimary } }).take(AccountCard.MAX_DEVICES)
+    }
+
+    /** Mis otros dispositivos: el registro si soy el primario, la tarjeta v3 si soy vinculado. */
+    private fun ownOtherDevices(): List<LinkedDevice> {
+        val now = clock()
+        val all = if (linkedCertificate != null) linkedAccountCard?.devices ?: emptyList()
+            else deviceRegistry
+        return all.filter {
+            !it.deviceKey.contentEquals(identity.signingPublicKey) &&
+                it.certificate?.isValidAt(now) == true &&
+                (activeSession(accountId, it.deviceKey) != null || it.bundle.isUsableAt(now))
+        }.take(AccountCard.MAX_DEVICES - 1)
+    }
+
+    /** Vista interna de un dispositivo de un contacto para encolar su copia. No es tarjeta repartible. */
+    private fun deviceContact(contact: Contact, device: LinkedDevice): Contact = Contact(
+        contact.id, contact.alias,
+        ContactCard(contact.alias, device.bundle, device.addresses, 2, 0, 0, 0, ByteArray(0)),
+        contact.verified, contact.viaGroup, contact.accountCard
+    )
+
+    /** Vista interna de un dispositivo mio para encolar la copia propia. */
+    private fun selfContact(device: LinkedDevice): Contact = Contact(
+        "self:" + Wire.hex(device.deviceKey), device.name,
+        ContactCard(device.name, device.bundle, device.addresses, 2, 0, 0, 0, ByteArray(0)),
+        true, false
+    )
+
+    /** El dispositivo de [contact] (o mio, si contact es mi cuenta) con esa clave, si se conoce. */
+    private fun deviceFor(contact: Contact, deviceKey: ByteArray): LinkedDevice? {
+        val own = if (contact.id == accountId) {
+            if (linkedCertificate != null) linkedAccountCard?.devices else deviceRegistry
+        } else null
+        val devices = own ?: contact.accountCard?.devices
+            ?: listOf(LinkedDevice(null, contact.card.bundle, contact.card.addresses))
+        return devices.firstOrNull { it.deviceKey.contentEquals(deviceKey) }
+    }
+
+    /**
+     * De k cuenta es una clave de dispositivo k acaba de iniciar sesion:
+     * la mia (otro aparato mio), la de un contacto (su primario o un
+     * vinculado con certificado vivo en su tarjeta v3) o nadie conocido.
+     */
+    private fun resolveAccount(deviceKey: ByteArray): String? {
+        if (deviceKey.contentEquals(identity.signingPublicKey)) return accountId
+        val now = clock()
+        val ownDevices = if (linkedCertificate != null) linkedAccountCard?.devices else deviceRegistry
+        if (ownDevices?.any {
+                it.deviceKey.contentEquals(deviceKey) && it.certificate?.isValidAt(now) == true
+            } == true
+        ) return accountId
+        for (contact in contactMap.values) {
+            if (contact.card.identityKey.contentEquals(deviceKey)) return contact.id
+            val card = contact.accountCard ?: continue
+            if (card.devices.any {
+                    it.deviceKey.contentEquals(deviceKey) && !it.isPrimary &&
+                        it.certificate?.isValidAt(now) == true &&
+                        it.certificate.revocationEpoch == card.revocationEpoch
+                }
+            ) return contact.id
+        }
+        return null
     }
 
     /** Manda recibos de lectura de todo lo recibido de [conversationId] y lo marca leido en local. */
     fun markRead(contactId: String) = synchronized(lock) {
         val unread = conversations[contactId]?.filter { !it.outgoing && it.status == MessageStatus.RECEIVED } ?: return@synchronized
         val contact = contactMap[contactId] ?: return@synchronized
+        // D3: el recibo va a cada aparato del remitente con el k aya sesion,
+        // referenciando el id en el cable de la copia k llego aqui.
+        val entries = sessions.values.filter { it.contactId == contactId }
+            .groupBy { Wire.hex(it.deviceKey) }
+            .values.mapNotNull { group -> group.maxByOrNull { it.session.createdAtMillis } }
         for (msg in unread) {
             msg.status = MessageStatus.READ
-            enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(Wire.unhex(msg.id), byteArrayOf(2)), "", null)
+            val payload = byteArrayOf(RECEIPT) + Wire.concat(
+                Wire.unhex(msg.wireId.ifEmpty { msg.id }), byteArrayOf(2)
+            )
+            if (entries.isEmpty()) {
+                enqueue(contact, payload, "", null)
+            } else {
+                for (entry in entries) {
+                    enqueue(contact, payload, "", null, entryOverride = entry,
+                        target = deviceFor(contact, entry.deviceKey))
+                }
+            }
         }
         if (unread.isNotEmpty()) { saveChat(contactId); poke() }
     }
@@ -810,10 +973,10 @@ class Messenger(
             g.state.id, Wire.longBytes(g.state.epoch), g.state.stateHash(), Wire.utf8(text)
         )
         for (card in g.state.members) {
-            if (card.contactId == myId) continue
+            if (card.contactId == accountId) continue
             enqueue(contactFor(card.contactId) ?: continue, payload, conv, id)
         }
-        val msg = ChatMessage(id, true, myId, text, clock(), MessageStatus.QUEUED)
+        val msg = ChatMessage(id, true, accountId, text, clock(), MessageStatus.QUEUED)
         addMessage(conv, msg)
         poke()
         msg
@@ -841,7 +1004,7 @@ class Messenger(
 
     private fun broadcast(state: GroupState) {
         for (card in state.members) {
-            if (card.contactId == myId) continue
+            if (card.contactId == accountId) continue
             // Nada de auto-contactos: a los miembros del grupo se llega solo por su tarjeta.
             val contact = contactMap[card.contactId] ?: Contact(card.contactId, card.alias, card, false, true)
             enqueue(contact, byteArrayOf(GROUP_UPDATE) + state.toBytes(), "", null)
@@ -856,6 +1019,15 @@ class Messenger(
      */
     private fun contactFor(contactId: String): Contact? {
         contactMap[contactId]?.let { return it }
+        if (contactId == accountId) {
+            // Mi propia cuenta (copias entre mis aparatos): vista interna,
+            // nunca un contacto guardado ni una tarjeta repartible.
+            return Contact(
+                accountId, settings.alias,
+                ContactCard(settings.alias, currentPrekeysLocked().bundle, myAddressesLocked(), 2, 0, 0, 0, ByteArray(0)),
+                true, false
+            )
+        }
         for (record in groupMap.values) {
             if (record.left || record.pending) continue
             record.state.members.firstOrNull { it.contactId == contactId }?.let {
@@ -890,12 +1062,12 @@ class Messenger(
         contactMap.values.forEach { knownAliases[it.alias.lowercase()] = it.id }
         for (card in checked.members) {
             val knownId = knownAliases[card.alias.lowercase()]
-            if (knownId != null && knownId != card.contactId && card.contactId != myId) {
+            if (knownId != null && knownId != card.contactId && card.contactId != accountId) {
                 listener?.onGroupIdentityAlert(checked.name, card.alias)
                 return false
             }
         }
-        val member = checked.members.any { it.contactId == myId }
+        val member = checked.members.any { it.contactId == accountId }
         if (!member) {
             if (existing != null) {
                 existing.state = checked; existing.left = true; existing.pending = false
@@ -920,6 +1092,11 @@ class Messenger(
     private fun activeSession(contactId: String): SessionEntry? =
         sessions.values.filter { it.contactId == contactId && !it.session.needsRekey() }.maxByOrNull { it.session.createdAtMillis }
 
+    private fun activeSession(contactId: String, deviceKey: ByteArray): SessionEntry? =
+        sessions.values.filter {
+            it.contactId == contactId && it.deviceKey.contentEquals(deviceKey) && !it.session.needsRekey()
+        }.maxByOrNull { it.session.createdAtMillis }
+
     /** Epoch de la sesion activa con [contactId], para diagnostico/tests. */
     fun sessionEpoch(contactId: String): Long? = synchronized(lock) {
         activeSession(contactId)?.session?.epoch
@@ -928,23 +1105,27 @@ class Messenger(
     /** Sella [payload] para [contact] y encola el frame que sale. Devuelve el id del mensaje en el cable (hex). */
     private fun enqueue(
         contact: Contact, payload: ByteArray, conversationId: String, chatMessageId: String?,
-        entryOverride: SessionEntry? = null, sealWithPending: Boolean = false
+        entryOverride: SessionEntry? = null, sealWithPending: Boolean = false,
+        target: LinkedDevice? = null, sessionAccountId: String = contact.id,
+        awaitReceiptOverride: Boolean? = null
     ): String {
-        val entry = entryOverride ?: activeSession(contact.id) ?: run {
+        val deviceKey = target?.deviceKey ?: entryOverride?.deviceKey ?: contact.card.identityKey
+        val entry = entryOverride ?: activeSession(sessionAccountId, deviceKey) ?: run {
             require(contact.card.bundle.isUsableAt(clock())) {
                 "La tarjeta de ${contact.alias} ha caducado; pide una nueva para iniciar sesion."
             }
             val (initiation, session) = HybridHandshake.initiate(identity, contact.card.bundle, policy, clock)
-            SessionEntry(contact.id, session, initiation.toBytes()).also { sessions[Wire.hex(session.sessionId)] = it }
+            SessionEntry(sessionAccountId, deviceKey, session, initiation.toBytes())
+                .also { sessions[Wire.hex(session.sessionId)] = it }
         }
 // Disparo del ratchet de epoch: ofrecer claves efimeras nuevas antes de sellar
         // payloads del usuario cuando toca. La oferta en si se sella en la cadena actual
         // y se encola primero; el texto va detras en la misma cadena.
         if (entry.init == null && !sealWithPending && payload.isNotEmpty() &&
-            (payload[0] == TEXT || payload[0] == GROUP_TEXT) && entry.session.rekeyDue()
+            (payload[0] == TEXT || payload[0] == TEXT2 || payload[0] == GROUP_TEXT) && entry.session.rekeyDue()
         ) {
             entry.session.makeRekeyOffer()?.let { offer ->
-                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null, entryOverride = entry)
+                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null, entryOverride = entry, target = target)
             }
         }
         val wire = if (sealWithPending) entry.session.sealPending(payload) else entry.session.seal(payload)
@@ -956,7 +1137,11 @@ class Messenger(
         outbox += OutboxItem(
             contact.id, frame, clock() + Session.DEFAULT_TTL_MILLIS, sessionHex, init != null,
             conversationId, chatMessageId ?: messageId,
-            awaitReceipt = conversationId == contact.id && payload.isNotEmpty() && payload[0] == TEXT
+            awaitReceipt = awaitReceiptOverride
+                ?: (conversationId == contact.id && payload.isNotEmpty() && payload[0] == TEXT),
+            deviceKeyHex = Wire.hex(deviceKey),
+            addresses = target?.addresses ?: contact.card.addresses,
+            wireMessageId = messageId
         )
         saveOutbox()
         return messageId
@@ -1038,7 +1223,7 @@ class Messenger(
                     prunePrekeysLocked()
                     var session: Session? = null
                     for (set in prekeys) {
-                        try { val accepted = HybridHandshake.acceptDetailed(set.prekeys, initiation, policy, clock); session = accepted.session; contactId = ContactCard.idOf(accepted.identityKey); acceptedCreatedAt = accepted.createdAtMillis; acceptedIdentity = accepted.identityKey; break }
+                        try { val accepted = HybridHandshake.acceptDetailed(set.prekeys, initiation, policy, clock); session = accepted.session; contactId = resolveAccount(accepted.identityKey) ?: ContactCard.idOf(accepted.identityKey); acceptedCreatedAt = accepted.createdAtMillis; acceptedIdentity = accepted.identityKey; break }
                         catch (e: SessionFailure) {
                             if (e.reason == SessionFailureReason.MESSAGE_EXPIRED) {
                                 return FrameResult.RejectedExpired
@@ -1047,7 +1232,7 @@ class Messenger(
                         }
                     }
                     if (session == null || !session.matchesRouteTag(packet, counter)) return FrameResult.RejectedInvalid
-                    if (contactMap[contactId] == null) {
+                    if (contactId != accountId && contactMap[contactId] == null) {
                         if (notifiedUnknown.size > 100) notifiedUnknown.clear()
                         if (notifiedUnknown.add(contactId)) {
                             listener?.onUnknownSender(IdentityVerifier.fingerprint(acceptedIdentity))
@@ -1062,7 +1247,7 @@ class Messenger(
                     }
                     // Todabia no se guarda: openPacket solo lo guarda si el primer
                     // paquete se autentica, para que los INIT de basura no llenen el vault.
-                    pending = SessionEntry(contactId, session, null)
+                    pending = SessionEntry(contactId, acceptedIdentity, session, null)
                 }
                 val result = openPacket(packet, pending, known)
                 if (pending != null) {
@@ -1075,10 +1260,11 @@ class Messenger(
                         // Aportacion efimera del que responde: ofrecer una epoch nueva
                         // enseguida para que la raiz deje de depender solo
                         // del iniciador y del bundle (que dura poco).
-                        val contact = contactMap[contactId]
+                        val contact = contactFor(contactId)
                         if (contact != null) {
                             pending.session.makeRekeyOffer(force = true)?.let { offer ->
-                                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null, entryOverride = pending)
+                                enqueue(contact, byteArrayOf(REKEY_OFFER) + offer, "", null,
+                                    entryOverride = pending, target = deviceFor(contact, pending.deviceKey))
                             }
                         }
                     } else {
@@ -1111,8 +1297,11 @@ class Messenger(
                 SessionFailureReason.REPLAY -> {
                     val contact = contactMap[entry.contactId]
                     val messageId = Session.messageIdOf(packet)
-                    if (contact != null && conversations[contact.id]?.any { it.id == Wire.hex(messageId) } == true) {
-                        enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(messageId, byteArrayOf(1)), "", null)
+                    if (contact != null && conversations[contact.id]?.any {
+                            it.wireId == Wire.hex(messageId) || it.id == Wire.hex(messageId)
+                        } == true) {
+                        enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(messageId, byteArrayOf(1)), "", null,
+                            entryOverride = entry, target = deviceFor(contact, entry.deviceKey))
                         poke()
                     }
                     FrameResult.Duplicate
@@ -1127,30 +1316,90 @@ class Messenger(
         val body = opened.plaintext.copyOfRange(1, opened.plaintext.size)
         val contact = contactFor(entry.contactId) ?: return FrameResult.RejectedUnknown
         return when (opened.plaintext[0]) {
-            TEXT -> {
-                if (body.size > MAX_TEXT_BYTES) {
+            TEXT, TEXT2 -> {
+                // TEXT es el 1:1 de siempre; TEXT2 (D3) lleva el id comun a
+                // todas las copias i la hora de envio, para k el mismo
+                // mensaje sea el mismo en cada aparato.
+                val chatId: String
+                val text: String
+                val sentAt: Long
+                if (opened.plaintext[0] == TEXT2) {
+                    val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                    if (f.size != 3 || f[0].size != 16 || f[1].size != 8 || f[2].size > MAX_TEXT_BYTES) {
+                        if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
+                        return FrameResult.RejectedInvalid
+                    }
+                    chatId = Wire.hex(f[0]); text = Wire.string(f[2])
+                    val claimed = Wire.toLong(f[1])
+                    sentAt = if (claimed in (clock() - 30L * DAY_MILLIS)..(clock() + DAY_MILLIS)) claimed else clock()
+                } else {
+                    if (body.size > MAX_TEXT_BYTES) {
+                        if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
+                        return FrameResult.RejectedInvalid
+                    }
+                    chatId = Wire.hex(opened.messageId); text = Wire.string(body); sentAt = clock()
+                }
+                if (text.isEmpty() || text.length > MAX_TEXT_CHARS || contact.id == accountId) {
                     if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
                     return FrameResult.RejectedInvalid
                 }
-                val text = Wire.string(body)
-                if (text.isEmpty() || text.length > MAX_TEXT_CHARS) {
-                    if (pending != null) { sessions.remove(hex); vault.delete("session/$hex") }
-                    return FrameResult.RejectedInvalid
-                }
-                val id = Wire.hex(opened.messageId)
                 val added = addMessage(
-                    contact.id, ChatMessage(id, false, contact.id, text, clock(), MessageStatus.RECEIVED)
+                    contact.id,
+                    ChatMessage(chatId, false, contact.id, text, sentAt, MessageStatus.RECEIVED)
+                        .also { it.wireId = Wire.hex(opened.messageId) }
                 )
-                enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(opened.messageId, byteArrayOf(1)), "", null)
+                enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(opened.messageId, byteArrayOf(1)), "", null,
+                    entryOverride = entry, target = deviceFor(contact, entry.deviceKey))
                 poke()
+                if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
+            }
+            SELF_COPY -> {
+                // Copia de un mensaje k mande desde otro aparato mio. Solo
+                // vale si la sesion es con un dispositivo de mi cuenta i no
+                // conmigo mismo; si no, es basura o suplantacion.
+                if (entry.contactId != accountId ||
+                    entry.deviceKey.contentEquals(identity.signingPublicKey)
+                ) return FrameResult.RejectedInvalid
+                val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (f.size != 7 || f[2].size != 16 || f[3].size != 8 || f[4].size > MAX_TEXT_BYTES ||
+                    f[5].size != 1
+                ) return FrameResult.RejectedInvalid
+                val convId = Wire.string(f[0])
+                val text = Wire.string(f[4])
+                if (convId.isEmpty() || convId == accountId || text.isEmpty() ||
+                    text.length > MAX_TEXT_CHARS
+                ) return FrameResult.RejectedInvalid
+                // Si este aparato aun no conoce al contacto (la sincronizacion
+                // de contactos es D4), la copia trae su tarjeta para poder
+                // enseñar la conversacion i responder.
+                if (contactMap[convId] == null && f[6].isNotEmpty()) {
+                    try {
+                        when (f[5][0].toInt()) {
+                            3 -> upsertAccountContact(AccountCard.fromBytes(f[6], clock()))
+                            2 -> upsertContact(ContactCard.fromBytes(f[6]), viaGroup = false)
+                        }
+                    } catch (_: Exception) { /* tarjeta vieja: el mensaje se guarda igual */ }
+                }
+                val claimed = Wire.toLong(f[3])
+                val sentAt = if (claimed in (clock() - 30L * DAY_MILLIS)..(clock() + DAY_MILLIS)) claimed else clock()
+                val added = addMessage(
+                    convId,
+                    ChatMessage(Wire.hex(f[2]), true, accountId, text, sentAt, MessageStatus.SENT)
+                )
                 if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
             }
             RECEIPT -> {
                 val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
                 if (f.size != 2 || f[0].size != 16 || f[1].size != 1) return FrameResult.RejectedInvalid
                 val receiptId = Wire.hex(f[0])
-                if (outbox.removeAll { it.contactId == contact.id && it.chatMessageId == receiptId }) saveOutbox()
-                updateStatus(contact.id, receiptId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
+                // D3: el recibo nombra la copia en el cable; el estado es del
+                // mensaje comun i solo sube (entregado/leido por cualkier aparato).
+                val copies = outbox.filter {
+                    it.wireMessageId == receiptId || (it.wireMessageId.isEmpty() && it.chatMessageId == receiptId)
+                }
+                if (copies.isNotEmpty()) { outbox.removeAll(copies); saveOutbox() }
+                val chatId = copies.firstOrNull()?.chatMessageId ?: receiptId
+                updateStatus(contact.id, chatId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
                 FrameResult.AcceptedPersisted
             }
             GROUP_TEXT -> {
@@ -1183,7 +1432,7 @@ class Messenger(
                 val accept = entry.session.handleRekeyOffer(body)
                 saveSession(hex)
                 if (accept != null) {
-                    enqueue(contact, byteArrayOf(REKEY_ACCEPT) + accept, "", null, entryOverride = entry)
+                    enqueue(contact, byteArrayOf(REKEY_ACCEPT) + accept, "", null, entryOverride = entry, target = deviceFor(contact, entry.deviceKey))
                     poke()
                 }
                 FrameResult.AcceptedPersisted
@@ -1194,7 +1443,8 @@ class Messenger(
                 if (confirm != null) {
                     enqueue(
                         contact, byteArrayOf(REKEY_CONFIRM) + confirm, "", null,
-                        entryOverride = entry, sealWithPending = true
+                        entryOverride = entry, sealWithPending = true,
+                        target = deviceFor(contact, entry.deviceKey)
                     )
                     poke()
                 }
@@ -1206,7 +1456,7 @@ class Messenger(
                 val ack = entry.session.verifyRekeyConfirm(body)
                 saveSession(hex)
                 if (ack != null) {
-                    enqueue(contact, byteArrayOf(REKEY_CONFIRM) + ack, "", null, entryOverride = entry)
+                    enqueue(contact, byteArrayOf(REKEY_CONFIRM) + ack, "", null, entryOverride = entry, target = deviceFor(contact, entry.deviceKey))
                     poke()
                 }
                 FrameResult.AcceptedPersisted
@@ -1282,13 +1532,14 @@ class Messenger(
         for (item in items) {
             if (clock() < item.nextTry) continue
             val contact = contact(item.contactId)
-            if (contact == null) continue
+            if (contact == null && item.addresses.isEmpty()) continue
+            val failKey = item.contactId + "/" + item.deviceKeyHex
             var outcome = DeliveryOutcome.FAILED
-            if (item.contactId !in failedThisPass) {
-                outcome = deliver(contact.card, item)
+            if (failKey !in failedThisPass) {
+                outcome = deliver(item, contact)
                 if (outcome == DeliveryOutcome.FAILED && clock() - item.meshedAt >= 12L * 3600 * 1000) {
                     val publish = meshPublisher
-                    val tag = outboundTag(contact.card, item)
+                    val tag = outboundTag(item, contact)
                     if (publish != null && tag != null && item.frame.size <= 128 * 1024 &&
                         publish(tag, policy.relayTtlHours * 3600, item.frame)
                     ) {
@@ -1301,7 +1552,7 @@ class Messenger(
                 if (item !in outbox) return@synchronized
                 when (outcome) {
                     DeliveryOutcome.FAILED -> {
-                        failedThisPass += item.contactId
+                        failedThisPass += failKey
                         item.attempts++
                         item.nextTry = clock() + minOf(3_000L shl minOf(item.attempts, 7), 5 * 60_000L)
                     }
@@ -1326,29 +1577,36 @@ class Messenger(
         }
     }
 
-    private fun deliver(card: ContactCard, item: OutboxItem): DeliveryOutcome {
-        val tag = outboundTag(card, item)
+    private fun deliver(item: OutboxItem, contact: Contact?): DeliveryOutcome {
+        // D3: cada copia sale hacia las direcciones de su dispositivo; las
+        // entradas viejas sin direcciones usan las de la tarjeta del contacto.
+        val addresses = (item.addresses.ifEmpty { contact?.card?.addresses ?: emptyList() })
+            .mapNotNull(Address::parse)
+        val tag = outboundTag(item, contact)
         if (item.attempts > 0 && tag != null) {
-            for (a in card.addressList("relay")) {
+            for (a in addresses.filter { it.kind == "relay" }) {
                 if (RelayClient.put(a, tag, policy.relayTtlHours * 3600, item.frame)) return DeliveryOutcome.RELAY_STORED
             }
         }
-        for (a in card.addressList("tcp")) {
+        for (a in addresses.filter { it.kind == "tcp" }) {
             if (TcpClient.send(a.host, a.port, item.frame, 2500) == TcpAck.ACCEPTED) return DeliveryOutcome.TCP_ACCEPTED
         }
         if (tag != null) {
-            for (a in card.addressList("relay")) {
+            for (a in addresses.filter { it.kind == "relay" }) {
                 if (RelayClient.put(a, tag, policy.relayTtlHours * 3600, item.frame)) return DeliveryOutcome.RELAY_STORED
             }
         }
         return DeliveryOutcome.FAILED
     }
 
-    private fun outboundTag(card: ContactCard, item: OutboxItem): ByteArray? = synchronized(lock) {
-        // 5D3: el buzon de iniciacion rota por dia; el de hoy es donde deposita
-        // kien abre sesion, i el dueño sondea ayer, hoy i mañana.
-        if (item.isInit) inboxTag(card.identityKey, clock())
-        else sessions[item.sessionHex]?.session?.tagToPeer()
+    private fun outboundTag(item: OutboxItem, contact: Contact?): ByteArray? = synchronized(lock) {
+        // 5D3: el buzon de iniciacion rota por dia i es del dispositivo
+        // destinatario concreto; el dueño sondea ayer, hoy i mañana.
+        if (item.isInit) {
+            val key = item.deviceKeyHex.takeIf { it.isNotEmpty() }?.let { Wire.unhex(it) }
+                ?: contact?.card?.identityKey ?: return@synchronized null
+            inboxTag(key, clock())
+        } else sessions[item.sessionHex]?.session?.tagToPeer()
     }
 
     fun interestTags(): List<ByteArray> {
@@ -1517,6 +1775,8 @@ const val GROUP_UPDATE: Byte = 4
         const val REKEY_OFFER: Byte = 5
         const val REKEY_ACCEPT: Byte = 6
         const val REKEY_CONFIRM: Byte = 7
+        const val TEXT2: Byte = 8
+        const val SELF_COPY: Byte = 9
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val DAY_MILLIS = 86_400_000L
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000

@@ -21,10 +21,16 @@ class DevicesPhaseD3Test {
         return m
     }
 
+    // Foto del estado al caducar una espera: sin esto el fallo solo dice la
+    // linea del throw i no se sabe en k aparato se kedo la copia.
+    private var diagnostic: () -> String = { "" }
+
     private fun waitFor(what: String, timeoutMs: Long = 20000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (!cond()) {
-            if (System.currentTimeMillis() > end) throw AssertionError("Timed out waiting for $what")
+            if (System.currentTimeMillis() > end) {
+                throw AssertionError("Timed out waiting for $what | " + diagnostic())
+            }
             Thread.sleep(25)
         }
     }
@@ -38,6 +44,14 @@ class DevicesPhaseD3Test {
         val bobPhone = messenger("Bob")
         val bobDesktop = messenger("Bob PC")
         val all = listOf(alicePhone, aliceDesktop, bobPhone, bobDesktop)
+        diagnostic = {
+            all.mapIndexed { i, m ->
+                val convs = listOf(alicePhone.accountId, bobPhone.accountId).map { conv ->
+                    m.conversation(conv).map { "${it.text}/${it.status}/out=${it.outgoing}" }
+                }
+                "aparato$i=$convs"
+            }.joinToString(" ")
+        }
         all.forEach { it.start() }
         try {
             // Vincular despues de arrancar: las direcciones llevan el puerto de verdad.

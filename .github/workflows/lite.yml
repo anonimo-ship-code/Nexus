@@ -22,6 +22,14 @@ jobs:
     steps:
       - name: Descargar código
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # FLTK en Linux compila contra X11: cabeceras i Xvfb para
+      # el smoke de ventana sin pantalla de verdad
+      - name: Dependencias GUI FLTK (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev libxfixes-dev libxrender-dev libfontconfig1-dev xvfb
       - name: Compilar y testear núcleo C
         shell: bash
         run: |
@@ -48,6 +56,15 @@ jobs:
           print(f"cli binary {size} bytes")
           assert size <= 1536*1024, "supera techo CLI 1.5 MB"
           PY
+          GUI=$(find build-lite -name nexus-lite-gui -o -name nexus-lite-gui.exe | head -1)
+          ls -l "$GUI"
+          python3 - "$GUI" <<'PY'
+          import os,sys
+          size=os.path.getsize(sys.argv[1])
+          print(f"gui binary {size} bytes")
+          assert size <= 4*1024*1024, "supera techo GUI 4 MB"
+          PY
+          "$GUI" --selftest
       # el script ya ace las tres cosas: la fase seed-file de L2a, la
       # de sesiones L2b2 con alice/bob i la de vinculado L3 (bob
       # vincula un ordenador Lite, recibe la foto, manda como la
@@ -57,6 +74,10 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: python3 desktop-lite/tools/interop_relay.py ./build-lite/nexus-lite
+      - name: Smoke ventana GUI Lite con Xvfb (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: timeout 30 xvfb-run -a ./build-lite/nexus-lite-gui --smoke-quit
       - name: Smoke vault i tarjeta CLI Lite (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
@@ -117,4 +138,12 @@ jobs:
           rss=int(re.search(r'Maximum resident set size \(kbytes\): (\d+)', text).group(1))
           print(f"cli RSS {rss} KiB")
           assert rss <= 16*1024, "supera techo RSS CLI 16 MB"
+          PY
+          /usr/bin/time -v ./build-lite/nexus-lite-gui --selftest 2>&1 | tee /tmp/rss-gui.txt
+          python3 - <<'PY'
+          import re
+          text=open('/tmp/rss-gui.txt').read()
+          rss=int(re.search(r'Maximum resident set size \(kbytes\): (\d+)', text).group(1))
+          print(f"gui RSS {rss} KiB")
+          assert rss <= 40*1024, "supera techo RSS GUI 40 MB"
           PY

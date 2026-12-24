@@ -1053,6 +1053,20 @@ static int64_t highest_generation_seen(const char *id)
     return 0;
 }
 
+/* Prototipos de lo de mas abajo: add-contact ya usa sesiones,
+ * outbox i SYNC para avisar a mis otros aparatos, i sin esto el
+ * compilador se keja de declaraciones implicitas con -Werror. */
+static void wipe_all_sessions(void);
+static void wipe_outbox(void);
+static int load_contacts(void);
+static int load_sessions(int64_t now);
+static int load_outbox(int64_t now);
+static int flush_outbox(int64_t now);
+static size_t own_other_devices(int64_t now,
+                                nl_linked_device out[NL_MAX_DEVICES]);
+static int emit_sync_event(uint8_t type, const uint8_t *body,
+                           size_t body_len, int64_t now);
+
 static int cmd_add_contact(int argc, char **argv)
 {
     static char text[NL_ACCOUNT_CARD_TEXT_MAX];
@@ -1208,7 +1222,7 @@ static int cmd_add_contact(int argc, char **argv)
             }
         }
         wipe_all_sessions();
-        nl_wipe(cli_outbox, sizeof(cli_outbox));
+        wipe_outbox();
     }
     {
         char fingerprint[72];
@@ -1432,6 +1446,13 @@ static void wipe_all_sessions(void)
     size_t i;
     for (i = 0; i < CLI_MAX_SESSIONS; i++)
         remove_session_entry(&cli_sessions[i]);
+}
+
+/* El outbox se limpia desde add-contact, k va antes de k se
+ * declare la variable, asi k se limpia por aki i listo. */
+static void wipe_outbox(void)
+{
+    nl_wipe(cli_outbox, sizeof(cli_outbox));
 }
 
 static int load_contacts(void)

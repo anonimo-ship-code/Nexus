@@ -5,6 +5,7 @@ import org.nexus.desktop.DesktopEngine
 import org.nexus.desktop.QrPng
 import org.nexus.p2p.messaging.ChatMessage
 import org.nexus.p2p.messaging.MessageStatus
+import org.nexus.p2p.messaging.PairingRequest
 import org.nexus.p2p.relay.RelayServer
 
 /**
@@ -85,6 +86,64 @@ private fun run(engine: DesktopEngine, opts: Options) {
             val account = m.acceptPairing(text.trim())
             println("Ordenador vinculado a la cuenta de ${account.alias} (${account.contactId}).")
             println("Dispositivos de la cuenta: ${account.devices.joinToString { it.name }}")
+        }
+        "approve-pairing" -> {
+            // El primario aprueba la solicitud de otro aparato (D2): la
+            // confirmacion es teclear este comando viendo nombre i huella,
+            // igual k en el movil se confirma en pantalla antes de vincular.
+            val raw = opts.positional.getOrNull(0)
+                ?: opts.flag("file")?.let { File(it).readText() }
+                ?: error("Uso: nexus approve-pairing <solicitud> | --file solicitud.txt [--out respuesta.txt]")
+            // la solicitud puede venir pegada con texto alrededor (la CLI
+            // Lite i la de escritorio la imprimen con una frase delante),
+            // asi k se busca la linea k empieza por el prefijo i ya
+            val line = raw.lineSequence().map(String::trim)
+                .firstOrNull { it.startsWith("nexuslink1:") || it.startsWith("NEXUSLINK1:") }
+                ?: raw.trim()
+            val request = PairingRequest.fromAnyText(line, System.currentTimeMillis())
+            println("Vinculando «${request.name}» (${request.platform})")
+            println("Huella del aparato: ${request.fingerprint}")
+            engine.start()
+            val response = try {
+                val sealed = m.approvePairing(request)
+                // la foto inicial (D4) i la tarjeta v3 nueba salen por el
+                // outbox: se le da un rato al worker para depositarlas en
+                // el rele antes de cerrar, k si no el vinculado acepta la
+                // respuesta pero la foto se keda en cola asta el proximo
+                // arranque del primario
+                repeat(8) { m.flush(); Thread.sleep(1000) }
+                sealed
+            } finally {
+                engine.stop()
+            }
+            val out = opts.flag("out")
+            if (out != null) {
+                File(out).writeText(response + "\n")
+                println("Respuesta sellada guardada en $out. Pégala en el aparato en 10 minutos.")
+            } else {
+                println("Pega esta respuesta en el aparato en 10 minutos:")
+                println(response)
+            }
+        }
+        "revoke-device" -> {
+            // Revocar desde el primario (D5a): sube la epoca, reparte la
+            // tarjeta nueba i avisa al revocado para k se desvincula solo.
+            val target = opts.positional.joinToString(" ").ifEmpty {
+                error("Uso: nexus revoke-device <nombre|clave-hex>")
+            }
+            val device = m.linkedDevices().firstOrNull {
+                it.name == target ||
+                    it.deviceKey.joinToString("") { b -> "%02x".format(b) }.startsWith(target.lowercase())
+            } ?: error("No hay ningún dispositivo vinculado que se llame «$target» (mira «nexus devices»).")
+            engine.start()
+            try {
+                m.revokeDevice(device.deviceKey)
+                repeat(8) { m.flush(); Thread.sleep(1000) }
+            } finally {
+                engine.stop()
+            }
+            println("Dispositivo «${device.name}» revocado (época de revocación ${m.revocationEpoch()}).")
+            println("Corta el futuro: lo ya sincronizado en ese aparato no se borra desde aquí.")
         }
         "devices" -> {
             val cert = m.myDeviceCertificate()
@@ -255,7 +314,7 @@ private class Options(
             return Options(command, positional, flags)
         }
 
-        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir", "name", "qr-png", "qr-image")
+        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir", "name", "qr-png", "qr-image", "out")
     }
 }
 
@@ -269,6 +328,8 @@ private fun printUsage() {
           card [--qr] [--account] [--qr-png tarjeta.png]            tu tarjeta v2 (o v3 con --account)
           link-request [--name Nombre] [--qr] [--qr-png sol.png]    pedir vincularse a tu móvil
           link-accept <respuesta> | --file f | --qr-image resp.png  aceptar la respuesta del móvil
+          approve-pairing --file sol.txt [--out respuesta.txt]      aprobar la vinculación de otro aparato (primario)
+          revoke-device <nombre|clave-hex>                          revocar un aparato vinculado (primario)
           devices                                                   estado de vinculación
           add-contact <tarjeta> | --file f | --qr-image tarjeta.png añadir contacto
           contacts                                                  listar contactos

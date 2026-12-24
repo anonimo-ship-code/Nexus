@@ -7,3 +7,12 @@ plugins {
     // Fase 6B: SBOM CycloneDX generado en CI desde el grafo resuelto, no a mano.
     id("org.cyclonedx.bom") version "3.6.1"
 }
+
+// Cierre 6B: bloqueo de dependencias en todos los modulos. Ojo, esto solo
+// se commitea junto a los gradle.lockfile generados i rebisados, k sin
+// ellos Gradle no sabe k versiones fijar i el CI peta.
+allprojects {
+    dependencyLocking {
+        lockAllConfigurations()
+    }
+}

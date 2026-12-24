@@ -1,4 +1,4 @@
-# Dispositivos vinculados (D2-D3)
+# Dispositivos vinculados (D2-D4)
 
 Nexus de ordenador coexiste con el móvil como WhatsApp: misma cuenta,
 dispositivos vinculados. La clave privada principal nunca sale del móvil.
@@ -47,10 +47,32 @@ dispositivos vinculados. La clave privada principal nunca sale del móvil.
   sigue hablando con el primario como siempre. Los grupos siguen por
   primario hasta D5.
 
-## Qué no hace todavía (D4–D5)
+## Qué hace D4
 
-- **D4**: sincronización de eventos (contactos/ajustes/leído/enviados),
-  backfill de historial al vincular, semirreal por polling.
+- **Foto inicial al vincular**: el primario manda al ordenador recién
+  vinculado el alias de la cuenta, los contactos y el historial reciente
+  (últimos 200 mensajes por conversación, máximo 2000 en total y 4 MiB),
+  troceado en frames acotados. No hay que añadir contactos a mano.
+- **Eventos en vivo** entre aparatos propios: contacto añadido o
+  verificado, contacto borrado, alias de la cuenta, mensaje recibido,
+  entregado/leído. Leer en un aparato marca leído en los demás y la copia
+  propia deja de quedarse en «enviado».
+- Todo viaja como payload `SYNC` dentro de la sesión cifrada de ese par
+  de aparatos (sealed sender intacto): el relé ve buzones de dispositivo,
+  no contenido ni enlaces nuevos. Solo se acepta `SYNC` de un dispositivo
+  de la propia cuenta con certificado vivo; un contacto normal que lo
+  mande se rechaza.
+- Eventos idempotentes con reloj lógico: aplicar dos veces no duplica,
+  un borrado más nuevo gana a una foto vieja y el estado de un mensaje
+  solo sube. Si un vinculado arranca sin haber recibido nunca la foto,
+  la pide al primario.
+- Al vincular otro ordenador, los demás aparatos reciben la tarjeta v3
+  nueva para que su fan-out lo incluya.
+- Puerto, relés y direcciones son de cada aparato y no se sincronizan.
+  Los grupos siguen por primario hasta D5.
+
+## Qué no hace todavía (D5)
+
 - **D5**: revocación y rotaciones, renovación de certificados, grupos por
   dispositivos, QR PNG en escritorio, instaladores.
 

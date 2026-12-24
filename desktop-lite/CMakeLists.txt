@@ -56,7 +56,26 @@ endif()
 add_test(NAME test_relay COMMAND test_relay)
 
 add_executable(nexus-lite tools/nexus_lite.c)
-target_link_libraries(nexus-lite PRIVATE nexus_lite_relay)
+target_link_libraries(nexus-lite PRIVATE nexus_lite_state)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(nexus-lite PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# Fase L2b1: vault con KDF calibrado, identidad i tarjeta v2.
+add_library(nexus_lite_state STATIC
+    src/wire.c
+    src/vault.c
+    src/card.c
+)
+target_include_directories(nexus_lite_state PUBLIC include)
+target_link_libraries(nexus_lite_state PUBLIC nexus_lite_relay)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nexus_lite_state PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(test_vault_card tests/test_vault_card.c)
+target_link_libraries(test_vault_card PRIVATE nexus_lite_state)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_vault_card PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME test_vault_card COMMAND test_vault_card)

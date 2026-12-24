@@ -503,7 +503,7 @@ class Messenger(
         devices += LinkedDevice(primaryCert, primaryCard.bundle, primaryCard.addresses)
         for (device in deviceRegistry) {
             val cert = device.certificate ?: continue
-            if (cert.isPrimary || !cert.isValidAt(now)) continue
+            if (cert.isPrimary || !cert.isValidAt(now) || cert.revocationEpoch != revocationEpoch) continue
             if (devices.size >= AccountCard.MAX_DEVICES) break
             devices += device
         }
@@ -601,6 +601,159 @@ class Messenger(
         accountCard
     }
 
+
+    // ------------------------------------------------- revocacion (D5a)
+
+    /** Epoca de revocacion de mi cuenta (sube cada vez k se revoca un aparato). */
+    fun revocationEpoch(): Long = synchronized(lock) {
+        linkedAccountCard?.revocationEpoch ?: revocationEpoch
+    }
+
+    /**
+     * Revoca un ordenador vinculado desde el primario: sube la epoca de
+     * revocacion, reemite los certificados de los k kedan en la epoca nueba
+     * (rotacion), borra sesiones i cola acia el revocado, rota la epoch de
+     * los grupos k administro i reparte la tarjeta v3 nueba a mis otros
+     * aparatos i a los contactos, para k su fan-out deje de incluirlo sin
+     * k el revocado pueda impedirlo. Al revocado se le manda un ultimo
+     * aviso con la tarjeta nueba: un cliente honesto se desvincula solo.
+     * Revocar corta el futuro, no borra lo ya sincronizado alli.
+     */
+    fun revokeDevice(deviceKey: ByteArray): AccountCard = synchronized(lock) {
+        require(linkedCertificate == null) {
+            "Solo el móvil principal puede revocar dispositivos."
+        }
+        require(!deviceKey.contentEquals(identity.signingPublicKey)) {
+            "El móvil principal no se puede revocar a sí mismo."
+        }
+        val target = deviceRegistry.firstOrNull { it.deviceKey.contentEquals(deviceKey) }
+            ?: throw IllegalArgumentException("Ese dispositivo no está vinculado.")
+        val now = clock()
+        revocationEpoch++
+        deviceRegistry.remove(target)
+        // Rotacion: los k kedan reciben certificado nuebo en la epoca nueba;
+        // uno viejo de la epoca anterior ya no vale en ninguna tarjeta.
+        for (i in deviceRegistry.indices) {
+            val device = deviceRegistry[i]
+            val cert = device.certificate ?: continue
+            deviceRegistry[i] = LinkedDevice(
+                DeviceCertificate.issue(
+                    identity.signingPublicKey, device.deviceKey, cert.deviceId,
+                    cert.name, cert.platform, device.bundle, now, revocationEpoch,
+                    identity::sign
+                ),
+                device.bundle, device.addresses
+            )
+        }
+        saveDevicesLocked()
+        val card = myAccountCard()
+        // Ultimo aviso al revocado, sellado antes de borrar la sesion con el.
+        var noticeWireId: String? = null
+        try {
+            val payload = byteArrayOf(SYNC) + Wire.concat(
+                listOf(syncEventBytes(SYNC_ACCOUNT_CARD, Wire.concat(card.toBytes()), nextSyncLamport()))
+            )
+            noticeWireId = enqueue(
+                selfContact(target), payload, "", null,
+                sessionAccountId = accountId, awaitReceiptOverride = false
+            )
+        } catch (_: Exception) { /* si no se le puede avisar, la revocacion vale igual */ }
+        // Corte local: sesiones i cola acia el revocado fuera (menos el aviso).
+        val revokedHex = Wire.hex(deviceKey)
+        sessions.entries.filter {
+            it.value.contactId == accountId && it.value.deviceKey.contentEquals(deviceKey)
+        }.forEach { sessions.remove(it.key)?.session?.close(); vault.delete("session/${it.key}") }
+        outbox.removeAll { it.deviceKeyHex == revokedHex && it.wireMessageId != noticeWireId }
+        saveOutbox()
+        // Grupos k administro: epoch nueba, para k el revocado no lea lo k
+        // venga despues aunke tubiera la epoch anterior guardada.
+        for (record in groupMap.values.toList()) {
+            if (!record.left && record.state.adminKey.contentEquals(identity.signingPublicKey)) {
+                updateGroup(record, record.state.members.filter { it.contactId != accountId })
+            }
+        }
+        // Mis otros aparatos i los contactos reciben la tarjeta nueba.
+        emitSyncEvent(SYNC_ACCOUNT_CARD, Wire.concat(card.toBytes()))
+        broadcastAccountCard(card)
+        poke()
+        card
+    }
+
+    /**
+     * Renueva los certificados k caducan dentro de 30 dias (o todos con
+     * [force]) i reparte la tarjeta nueba. Devuelve cuantos renovo. Solo el
+     * primario firma; el vinculado adopta su certificado nuebo al recibir
+     * la tarjeta por sincronizacion.
+     */
+    fun renewDeviceCertificates(force: Boolean = false): Int = synchronized(lock) {
+        require(linkedCertificate == null) {
+            "Solo el móvil principal renueva certificados."
+        }
+        val now = clock()
+        var renewed = 0
+        for (i in deviceRegistry.indices) {
+            val device = deviceRegistry[i]
+            val cert = device.certificate ?: continue
+            if (!force && cert.expiresAtMillis - now > RENEW_WINDOW_MILLIS &&
+                cert.revocationEpoch == revocationEpoch
+            ) continue
+            deviceRegistry[i] = LinkedDevice(
+                DeviceCertificate.issue(
+                    identity.signingPublicKey, device.deviceKey, cert.deviceId,
+                    cert.name, cert.platform, device.bundle, now, revocationEpoch,
+                    identity::sign
+                ),
+                device.bundle, device.addresses
+            )
+            renewed++
+        }
+        if (renewed > 0) {
+            saveDevicesLocked()
+            val card = myAccountCard()
+            emitSyncEvent(SYNC_ACCOUNT_CARD, Wire.concat(card.toBytes()))
+            broadcastAccountCard(card)
+            poke()
+        }
+        renewed
+    }
+
+    /** Tarjeta v3 nueba a cada dispositivo de cada contacto (payload D5a). */
+    private fun broadcastAccountCard(card: AccountCard) {
+        val payload = byteArrayOf(ACCOUNT_CARD) + card.toBytes()
+        for (contact in contactMap.values.toList()) {
+            for (device in recipientDevices(contact)) {
+                try {
+                    enqueue(
+                        deviceContact(contact, device), payload, "", null,
+                        awaitReceiptOverride = false
+                    )
+                } catch (_: Exception) { /* un aparato caducado no bloquea al resto */ }
+            }
+        }
+    }
+
+    /**
+     * Borra sesiones i cola acia dispositivos de [contact] k ya no estan en
+     * su tarjeta nueba o kedaron en una epoca de revocacion vieja. Asi, en
+     * cuanto llega la tarjeta tras una revocacion, ese aparato deja de
+     * recibir fan-out i de poder iniciar sesion como la cuenta.
+     */
+    private fun purgeRevokedContactDevices(contact: Contact) {
+        val card = contact.accountCard ?: return
+        val alive = card.devices.filter {
+            it.isPrimary || (it.certificate?.isValidAt(clock()) == true &&
+                it.certificate.revocationEpoch == card.revocationEpoch)
+        }.map { Wire.hex(it.deviceKey) }.toSet()
+        sessions.entries.filter {
+            it.value.contactId == contact.id && Wire.hex(it.value.deviceKey) !in alive
+        }.forEach { sessions.remove(it.key)?.session?.close(); vault.delete("session/${it.key}") }
+        if (outbox.removeAll {
+                it.contactId == contact.id && it.deviceKeyHex.isNotEmpty() &&
+                    it.deviceKeyHex !in alive
+            }
+        ) saveOutbox()
+    }
+
     // ------------------------------------------------------------- contactos
 
     fun contacts(): List<Contact> = synchronized(lock) { contactMap.values.toList() }
@@ -649,6 +802,12 @@ class Messenger(
         val existing = contactMap[accountCard.contactId]
         val highest = maxOf(existing?.card?.generation ?: 0L, highestGenerationSeen(accountCard.contactId))
         require(accountCard.generation >= highest) { "Card generation is older than the one already known." }
+        // D5a: una tarjeta de una epoca de revocacion vieja es rollback
+        // aunke la generacion cuadre: revocar no se desace reenviando la
+        // tarjeta anterior.
+        require(
+            accountCard.revocationEpoch >= (existing?.accountCard?.revocationEpoch ?: 0L)
+        ) { "Card revocation epoch is older than the one already known." }
         if (existing != null && accountCard.generation == highest && accountCard.generation > 0 &&
             existing.accountCard != null &&
             !accountCard.toBytes().contentEquals(existing.accountCard!!.toBytes())
@@ -675,6 +834,7 @@ class Messenger(
         }
         contactMap[contact.id] = contact
         saveContact(contact)
+        purgeRevokedContactDevices(contact)
         if (accountCard.generation > highestGenerationSeen(accountCard.contactId)) {
             vault.put("cardGen/${accountCard.contactId}", Wire.longBytes(accountCard.generation))
         }
@@ -891,9 +1051,11 @@ class Messenger(
         val now = clock()
         val all = if (linkedCertificate != null) linkedAccountCard?.devices ?: emptyList()
             else deviceRegistry
+        val epoch = linkedAccountCard?.revocationEpoch ?: revocationEpoch
         return all.filter {
             !it.deviceKey.contentEquals(identity.signingPublicKey) &&
                 it.certificate?.isValidAt(now) == true &&
+                it.certificate.revocationEpoch == epoch &&
                 (activeSession(accountId, it.deviceKey) != null || it.bundle.isUsableAt(now))
         }.take(AccountCard.MAX_DEVICES - 1)
     }
@@ -931,8 +1093,10 @@ class Messenger(
         if (deviceKey.contentEquals(identity.signingPublicKey)) return accountId
         val now = clock()
         val ownDevices = if (linkedCertificate != null) linkedAccountCard?.devices else deviceRegistry
+        val ownEpoch = linkedAccountCard?.revocationEpoch ?: revocationEpoch
         if (ownDevices?.any {
-                it.deviceKey.contentEquals(deviceKey) && it.certificate?.isValidAt(now) == true
+                it.deviceKey.contentEquals(deviceKey) && it.certificate?.isValidAt(now) == true &&
+                    it.certificate.revocationEpoch == ownEpoch
             } == true
         ) return accountId
         for (contact in contactMap.values) {
@@ -986,7 +1150,10 @@ class Messenger(
     fun pendingGroups(): List<GroupState> = synchronized(lock) { groupMap.values.filter { it.pending && !it.left }.map { it.state } }
 
     fun acceptGroup(groupHex: String) = synchronized(lock) {
-        groupMap[groupHex]?.let { it.pending = false; it.left = false; saveGroup(it); listener?.onGroupsChanged() }
+        groupMap[groupHex]?.let {
+            it.pending = false; it.left = false; saveGroup(it); listener?.onGroupsChanged()
+            emitSyncGroup(it)
+        }
     }
 
     fun declineGroup(groupHex: String) = synchronized(lock) {
@@ -1005,6 +1172,7 @@ class Messenger(
         val record = GroupRecord(state, false)
         groupMap[state.idHex] = record
         saveGroup(record)
+        emitSyncGroup(record)
         broadcast(state)
         listener?.onGroupsChanged()
         state.idHex
@@ -1024,7 +1192,9 @@ class Messenger(
     }
 
     fun leaveGroup(groupHex: String) = synchronized(lock) {
-        groupMap[groupHex]?.let { it.left = true; saveGroup(it); listener?.onGroupsChanged() }
+        groupMap[groupHex]?.let {
+            it.left = true; saveGroup(it); listener?.onGroupsChanged(); emitSyncGroup(it)
+        }
     }
 
     fun sendGroup(groupHex: String, text: String): ChatMessage = synchronized(lock) {
@@ -1032,16 +1202,50 @@ class Messenger(
         require(text.isNotEmpty() && text.length <= MAX_TEXT_CHARS) { "Invalid message length." }
         requireOutboxRoom()
         val conv = "g:$groupHex"
-        val id = Wire.hex(ByteArray(16).also(random::nextBytes))
-        val payload = byteArrayOf(GROUP_TEXT) + Wire.concat(
-            g.state.id, Wire.longBytes(g.state.epoch), g.state.stateHash(), Wire.utf8(text)
-        )
+        val now = clock()
+        // D5a: una copia por dispositivo de cada miembro (como el 1:1 de
+        // D3), con id comun, mas la copia para mis otros aparatos por
+        // sincronizacion. Si nadie tiene vinculados i yo tampoco, se manda
+        // el GROUP_TEXT de siempre i un cliente viejo ni se entera.
+        val targets = ArrayList<Pair<Contact, LinkedDevice>>()
         for (card in g.state.members) {
             if (card.contactId == accountId) continue
-            enqueue(contactFor(card.contactId) ?: continue, payload, conv, id)
+            val contact = contactFor(card.contactId) ?: continue
+            for (device in recipientDevices(contact)) targets += contact to device
         }
-        val msg = ChatMessage(id, true, accountId, text, clock(), MessageStatus.QUEUED)
+        val own = ownOtherDevices()
+        val single = targets.size == g.state.members.count { it.contactId != accountId } &&
+            targets.all { it.second.isPrimary }
+        if (single && own.isEmpty() && linkedCertificate == null) {
+            val id = Wire.hex(ByteArray(16).also(random::nextBytes))
+            val payload = byteArrayOf(GROUP_TEXT) + Wire.concat(
+                g.state.id, Wire.longBytes(g.state.epoch), g.state.stateHash(), Wire.utf8(text)
+            )
+            for ((contact, _) in targets) enqueue(contact, payload, conv, id)
+            val msg = ChatMessage(id, true, accountId, text, now, MessageStatus.QUEUED)
+            addMessage(conv, msg)
+            poke()
+            return@synchronized msg
+        }
+        val chatIdBytes = ByteArray(16).also(random::nextBytes)
+        val chatId = Wire.hex(chatIdBytes)
+        val payload = byteArrayOf(GROUP_TEXT2) + Wire.concat(
+            g.state.id, Wire.longBytes(g.state.epoch), g.state.stateHash(),
+            chatIdBytes, Wire.longBytes(now), Wire.utf8(text)
+        )
+        var queued = 0
+        var lastError: Exception? = null
+        for ((contact, device) in targets) {
+            try {
+                enqueue(deviceContact(contact, device), payload, conv, chatId,
+                    awaitReceiptOverride = false)
+                queued++
+            } catch (e: Exception) { lastError = e }
+        }
+        if (targets.isNotEmpty() && queued == 0) throw lastError ?: IllegalArgumentException("Unknown group.")
+        val msg = ChatMessage(chatId, true, accountId, text, now, MessageStatus.QUEUED)
         addMessage(conv, msg)
+        emitSyncHistory(conv, listOf(msg))
         poke()
         msg
     }
@@ -1056,6 +1260,7 @@ class Messenger(
         val state = signGroup(g.state.id, g.state.name, g.state.epoch + 1, listOf(myCard()) + others)
         g.state = state
         saveGroup(g)
+        emitSyncGroup(g)
         broadcast(state)
         listener?.onGroupsChanged()
         // A los miembros echados no se les avisa: simplemente ya no reciben nada desde la epoch nueva.
@@ -1071,9 +1276,32 @@ class Messenger(
             if (card.contactId == accountId) continue
             // Nada de auto-contactos: a los miembros del grupo se llega solo por su tarjeta.
             val contact = contactMap[card.contactId] ?: Contact(card.contactId, card.alias, card, false, true)
-            enqueue(contact, byteArrayOf(GROUP_UPDATE) + state.toBytes(), "", null)
+            // D5a: la actualizacion llega a cada dispositivo del miembro,
+            // no solo a su primario, para k el ordenador no se kede con una
+            // epoch vieja i rechace los mensajes nuebos.
+            for (device in recipientDevices(contact)) {
+                try {
+                    enqueue(
+                        deviceContact(contact, device),
+                        byteArrayOf(GROUP_UPDATE) + state.toBytes(), "", null,
+                        awaitReceiptOverride = false
+                    )
+                } catch (_: Exception) { /* un aparato caducado no bloquea al resto */ }
+            }
         }
         poke()
+    }
+
+    /** Estado de grupo a mis otros aparatos (D5a): alta, epoch nueba, salir. */
+    private fun emitSyncGroup(record: GroupRecord) {
+        emitSyncEvent(
+            SYNC_GROUP,
+            Wire.concat(
+                record.state.toBytes(),
+                byteArrayOf(if (record.left) 1 else 0),
+                byteArrayOf(if (record.pending) 1 else 0)
+            )
+        )
     }
 
     /**
@@ -1135,7 +1363,7 @@ class Messenger(
         if (!member) {
             if (existing != null) {
                 existing.state = checked; existing.left = true; existing.pending = false
-                saveGroup(existing); listener?.onGroupsChanged()
+                saveGroup(existing); listener?.onGroupsChanged(); emitSyncGroup(existing)
             }
             return true
         }
@@ -1148,6 +1376,9 @@ class Messenger(
         record.pending = needsConsent
         saveGroup(record)
         listener?.onGroupsChanged()
+        // D5a: mis otros aparatos se enteran del grupo i de su epoch sin
+        // esperar a k el admin les mande a ellos la actualizacion.
+        emitSyncGroup(record)
         return true
     }
 
@@ -1380,6 +1611,17 @@ class Messenger(
                 else -> FrameResult.RejectedInvalid
             }
         }
+        // D5a: una sesion vieja con un aparato mio revocado o caducado ya
+        // no autentica nada, aunke la sesion siga guardada: se borra i se
+        // rechaza. (El aviso de revocacion va en sentido contrario.)
+        if (entry.contactId == accountId &&
+            !entry.deviceKey.contentEquals(identity.signingPublicKey) &&
+            resolveAccount(entry.deviceKey) != accountId
+        ) {
+            sessions.remove(hex)?.session?.close()
+            vault.delete("session/$hex")
+            return FrameResult.RejectedInvalid
+        }
         if (pending != null) sessions[hex] = pending // primer paquete autenticado: ahora si se guarda
         if (entry.init != null) entry.init = null
         saveSession(hex)
@@ -1524,11 +1766,72 @@ class Messenger(
                     return FrameResult.RejectedInvalid // epoch vieja / otro conjunto de miembros
                 }
                 if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
-                val added = addMessage(
-                    "g:$groupHex",
-                    ChatMessage(Wire.hex(opened.messageId), false, contact.id, groupText, clock(), MessageStatus.RECEIVED)
+                val groupMsg = ChatMessage(
+                    Wire.hex(opened.messageId), false, contact.id, groupText, clock(), MessageStatus.RECEIVED
                 )
+                val added = addMessage("g:$groupHex", groupMsg)
+                if (added) emitSyncHistory("g:$groupHex", listOf(groupMsg))
                 if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
+            }
+            GROUP_TEXT2 -> {
+                // D5a: texto de grupo con fan-out: id comun a todas las
+                // copias i hora de envio, como TEXT2 en el 1:1.
+                val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (f.size != 6 || f[0].size != 16 || f[1].size != 8 || f[2].size != 16 ||
+                    f[3].size != 16 || f[4].size != 8 || f[5].size > MAX_TEXT_BYTES
+                ) return FrameResult.RejectedInvalid
+                val groupText = Wire.string(f[5])
+                if (groupText.isEmpty() || groupText.length > MAX_TEXT_CHARS) return FrameResult.RejectedInvalid
+                val groupHex = Wire.hex(f[0])
+                val g = groupMap[groupHex]?.takeIf { !it.left && !it.pending } ?: return FrameResult.RejectedUnknown
+                if (Wire.toLong(f[1]) != g.state.epoch || !f[2].contentEquals(g.state.stateHash())) {
+                    return FrameResult.RejectedInvalid
+                }
+                if (g.state.members.none { it.contactId == contact.id }) return FrameResult.RejectedInvalid
+                val claimed = Wire.toLong(f[4])
+                val sentAt = if (claimed in (clock() - 30L * DAY_MILLIS)..(clock() + DAY_MILLIS)) claimed else clock()
+                val msg = ChatMessage(Wire.hex(f[3]), false, contact.id, groupText, sentAt, MessageStatus.RECEIVED)
+                    .also { it.wireId = Wire.hex(opened.messageId) }
+                val added = addMessage("g:$groupHex", msg)
+                if (added) emitSyncHistory("g:$groupHex", listOf(msg))
+                if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
+            }
+            ACCOUNT_CARD -> {
+                // D5a: tarjeta v3 nueba de un contacto (vinculo, revocacion o
+                // renovacion). Solo vale si la manda esa misma cuenta por una
+                // sesion ya autenticada i no es rollback de generacion ni de
+                // epoca de revocacion; al aplicarla se purgan las sesiones
+                // con los dispositivos k ya no esten.
+                if (body.size > 64 * 1024 || contact.id == accountId) return FrameResult.RejectedInvalid
+                val card = try { AccountCard.fromBytes(body, clock()) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
+                if (card.contactId != contact.id) return FrameResult.RejectedInvalid
+                val existing = contactMap[contact.id]
+                if (existing?.accountCard != null &&
+                    (card.generation < existing.accountCard!!.generation ||
+                        card.revocationEpoch < existing.accountCard!!.revocationEpoch)
+                ) return FrameResult.AcceptedPersisted // vieja: se ignora, no es basura
+                val oldEpoch = existing?.accountCard?.revocationEpoch ?: 0L
+                val updated = try { upsertAccountContact(card) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
+                emitSyncContact(updated)
+                // Si administro grupos con este miembro i su epoca de
+                // revocacion a subido, roto la epoch del grupo: el aparato
+                // revocado no deve seguir leyendo con la epoch anterior.
+                if (card.revocationEpoch > oldEpoch) {
+                    for (record in groupMap.values.toList()) {
+                        if (!record.left &&
+                            record.state.adminKey.contentEquals(identity.signingPublicKey) &&
+                            record.state.members.any { it.contactId == contact.id }
+                        ) {
+                            updateGroup(
+                                record,
+                                record.state.members.filter { it.contactId != accountId }
+                            )
+                        }
+                    }
+                }
+                FrameResult.AcceptedPersisted
             }
             GROUP_UPDATE -> {
                 if (body.size > MAX_GROUP_UPDATE_BYTES) return FrameResult.RejectedInvalid
@@ -1690,8 +1993,18 @@ class Messenger(
         }
         var historyTotal = 0
         var snapshotBytes = events.sumOf { it.size }
+        for (record in groupMap.values) {
+            events += syncEventBytes(
+                SYNC_GROUP,
+                Wire.concat(
+                    record.state.toBytes(),
+                    byteArrayOf(if (record.left) 1 else 0),
+                    byteArrayOf(if (record.pending) 1 else 0)
+                ),
+                lamport
+            )
+        }
         for ((conv, messages) in conversations) {
-            if (conv.startsWith("g:")) continue // grupos por dispositivos: D5
             val recent = messages.takeLast(MAX_SYNC_HISTORY_PER_CHAT)
             var chunk = ArrayList<ChatMessage>()
             var chunkBytes = 0
@@ -1834,7 +2147,7 @@ class Messenger(
                     val b = Wire.split(body, maxFields = 512, maxFieldBytes = 128 * 1024)
                     if (b.isEmpty()) return false
                     val conv = Wire.string(b[0])
-                    if (conv.isEmpty() || conv == accountId || conv.startsWith("g:")) return true
+                    if (conv.isEmpty() || conv == accountId) return true
                     var changed = false
                     for (rawMsg in b.drop(1)) {
                         val incoming = ChatMessage.fromBytes(rawMsg)
@@ -1870,27 +2183,68 @@ class Messenger(
                     // pide, no reparte el historial de la cuenta.
                     if (linkedCertificate != null) return true
                     val device = deviceFor(contactFor(accountId)!!, entry.deviceKey) ?: return true
+                    // D5a: pedir foto tambien renueva certificados a punto de
+                    // caducar; la tarjeta nueba llega por SYNC_ACCOUNT_CARD.
+                    renewDeviceCertificates()
                     sendSyncSnapshot(device)
                     true
                 }
+                SYNC_GROUP -> {
+                    val b = Wire.split(body, maxFields = 3, maxFieldBytes = MAX_GROUP_UPDATE_BYTES)
+                    if (b.size != 3 || b[1].size != 1 || b[2].size != 1) return false
+                    val state = try { GroupState.fromBytes(b[0]) } catch (_: Exception) { return false }
+                    if (state.members.none { it.contactId == accountId }) return true
+                    val existing = groupMap[state.idHex]
+                    if (existing != null && state.epoch < existing.state.epoch) return true
+                    if (existing == null && groupMap.size >= MAX_GROUPS) return true
+                    val record = existing ?: GroupRecord(state, false).also { groupMap[state.idHex] = it }
+                    record.state = state
+                    record.left = b[1][0].toInt() == 1
+                    // Pendiente solo si en este aparato aun no se acepto i el
+                    // evento dice k sigue pendiente en el k lo manda.
+                    record.pending = b[2][0].toInt() == 1 && (existing == null || existing.pending)
+                    saveGroup(record)
+                    listener?.onGroupsChanged()
+                    true
+                }
                 SYNC_ACCOUNT_CARD -> {
-                    // Tarjeta v3 nueba del primario (otro aparato vinculado):
-                    // el vinculado actualiza su vista si no es rollback i el
-                    // sigue dentro. El primario la firma, el vinculado nunca.
+                    // Tarjeta v3 nueba del primario: otro aparato vinculado,
+                    // renovacion de mi certificado o mi revocacion. El
+                    // primario la firma, el vinculado nunca.
                     if (linkedCertificate == null) return true
                     val b = Wire.split(body, maxFields = 1, maxFieldBytes = 64 * 1024)
                     if (b.size != 1) return false
                     val card = AccountCard.fromBytes(b[0], clock())
                     val cert = linkedCertificate!!
                     if (!card.accountKey.contentEquals(cert.accountKey)) return false
-                    if (card.generation < (linkedAccountCard?.generation ?: 0L)) return true
-                    if (card.devices.none {
-                            it.deviceKey.contentEquals(identity.signingPublicKey) &&
-                                it.certificate?.signature?.contentEquals(cert.signature) == true
-                        }
-                    ) return true
+                    if (card.generation < (linkedAccountCard?.generation ?: 0L) ||
+                        card.revocationEpoch < cert.revocationEpoch
+                    ) return true // rollback: se ignora
+                    val mine = card.devices.firstOrNull {
+                        it.deviceKey.contentEquals(identity.signingPublicKey)
+                    }
+                    if (mine?.certificate == null) {
+                        // Ya no estoy en la tarjeta: me an revocado. Cliente
+                        // honesto: se desvincula, borra sesiones i cola con
+                        // la cuenta i deja de enviar como ella. Lo ya
+                        // sincronizado no se borra solo; eso lo decide el
+                        // usuario borrando el vault del ordenador.
+                        linkedCertificate = null
+                        linkedAccountCard = null
+                        vault.delete("linked")
+                        vault.put("revokedDevice", Wire.longBytes(card.revocationEpoch))
+                        sessions.entries.filter { it.value.contactId == accountId }
+                            .forEach { sessions.remove(it.key)?.session?.close(); vault.delete("session/${it.key}") }
+                        outbox.removeAll { it.contactId.startsWith("self:") }
+                        saveOutbox()
+                        listener?.onContactsChanged(); listener?.onGroupsChanged()
+                        return true
+                    }
+                    // Renovacion o rotacion: adopto mi certificado nuebo.
+                    linkedCertificate = mine.certificate
                     linkedAccountCard = card
-                    vault.put("linked", Wire.concat(cert.toBytes(), card.toBytes()))
+                    vault.delete("revokedDevice")
+                    vault.put("linked", Wire.concat(mine.certificate.toBytes(), card.toBytes()))
                     true
                 }
                 SYNC_SNAPSHOT_END -> {
@@ -1926,6 +2280,12 @@ class Messenger(
                 TcpListener(0, ::handleFrame).also { it.start() }
             }
             running = true
+            // D5a: el primario renueva solo los certificados k caducan
+            // dentro de 30 dias; el vinculado adopta el suyo al recibir la
+            // tarjeta por sincronizacion.
+            if (linkedCertificate == null && deviceRegistry.isNotEmpty()) {
+                try { renewDeviceCertificates() } catch (_: Exception) { }
+            }
         }
         // D4: un vinculado k nunca recibio la foto inicial (se vinculo con
         // una version vieja o la foto se perdio) la pide al arrancar. Con la
@@ -2261,6 +2621,8 @@ const val GROUP_UPDATE: Byte = 4
         const val TEXT2: Byte = 8
         const val SELF_COPY: Byte = 9
         const val SYNC: Byte = 10
+        const val ACCOUNT_CARD: Byte = 11
+        const val GROUP_TEXT2: Byte = 12
         const val SYNC_CONTACT: Byte = 1
         const val SYNC_CONTACT_DELETE: Byte = 2
         const val SYNC_ALIAS: Byte = 3
@@ -2269,6 +2631,8 @@ const val GROUP_UPDATE: Byte = 4
         const val SYNC_REQUEST: Byte = 6
         const val SYNC_ACCOUNT_CARD: Byte = 7
         const val SYNC_SNAPSHOT_END: Byte = 8
+        const val SYNC_GROUP: Byte = 9
+        const val RENEW_WINDOW_MILLIS = 30L * 24 * 3600 * 1000
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val DAY_MILLIS = 86_400_000L
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000

@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.nexus.p2p.storage.Vault
+import org.nexus.p2p.relay.RelayServer
 
 /**
  * Fase D5a: revocacion, rotacion i renovacion de certificados i grupos
@@ -178,6 +179,50 @@ class RevokePhaseD5Test {
             assertTrue(bobDesktop.isLinkedDevice)
         } finally {
             all.forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun revocationNoticeReachesLinkedDeviceOverRelayOnly() {
+        // Regresion del interop Lite: el aviso de revocacion se encola i
+        // acto seguido se borra la sesion con el revocado, i la etiqueta
+        // del buzon de sesion se calculaba de esa sesion. Sin TCP (solo
+        // rele, como el vinculado Lite) el aviso no salia nunca del
+        // outbox i el revocado no se enteraba. El test de arriba no lo
+        // cazaba por k va por TCP loopback, donde no hace falta etiqueta.
+        val relay = RelayServer(0, clock = clock).also(RelayServer::start)
+        try {
+            val relayAddress = "127.0.0.1:${relay.boundPort}"
+            fun relayOnly(alias: String): Messenger {
+                val m = Messenger(Vault(null, key), { listOf("127.0.0.1") }, clock)
+                m.updateSettings(alias, 0, listOf(relayAddress), emptyList())
+                return m
+            }
+            val phone = relayOnly("Alice")
+            val desktop = relayOnly("Alice PC")
+            desktop.acceptPairing(
+                phone.approvePairing(desktop.pairingRequest("PC de Alice", "Linux"))
+            )
+            assertTrue(desktop.isLinkedDevice)
+            // Foto inicial por el rele i respuesta del vinculado, para k
+            // la sesion primario-vinculado kede establecida en DATA i no
+            // en INIT (con INIT el aviso saldria por el buzon de
+            // iniciacion i el fallo no se beria).
+            phone.flush(); desktop.poll()
+            desktop.requestSync()
+            desktop.flush(); phone.poll()
+            phone.flush(); desktop.poll()
+            assertTrue(desktop.isLinkedDevice)
+
+            phone.revokeDevice(phone.linkedDevices().single().deviceKey)
+            phone.flush()
+            desktop.poll()
+            assertFalse(
+                "el aviso de revocacion tiene k llegar por el rele",
+                desktop.isLinkedDevice
+            )
+        } finally {
+            relay.stop()
         }
     }
 }

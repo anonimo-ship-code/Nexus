@@ -132,6 +132,10 @@ class Messenger(
     private var linkedCertificate: DeviceCertificate? = null
     private var linkedAccountCard: AccountCard? = null
     private var pendingPairingNonce: ByteArray? = null
+    // D4: reloj logico de sincronizacion entre mis aparatos. Solo sube, se
+    // guarda en el Vault i ordena eventos k llegan desordenados (borrados
+    // contra altas viejas, alias ultimo-escritor-gana).
+    private var syncClock = 0L
     private val notifiedUnknown = HashSet<String>()
     /** contactId -> [windowStart, count] para limitar el ritmo de sesiones nuevas. */
     private val initAttempts = HashMap<String, LongArray>()
@@ -164,6 +168,7 @@ class Messenger(
     private fun loadAll() = synchronized(lock) {
         prekeys.clear(); contactMap.clear(); sessions.clear(); conversations.clear(); groupMap.clear(); outbox.clear()
         deviceRegistry.clear(); linkedCertificate = null; linkedAccountCard = null; pendingPairingNonce = null
+        syncClock = vault.get("syncClock")?.let { runCatching { Wire.toLong(it) }.getOrNull() } ?: 0L
         val id = vault.get("identity")
         identity = if (id != null) {
             val f = Wire.split(id); LocalIdentity.restore(f[0], f[1])
@@ -321,8 +326,16 @@ class Messenger(
 
     fun updateSettings(alias: String, listenPort: Int, relays: List<String>, extraAddresses: List<String>) = synchronized(lock) {
         require(listenPort in 0..65535)
+        val oldAlias = settings.alias
         settings = Settings(alias.trim().ifEmpty { "NEXUS" }.take(64), listenPort, relays, extraAddresses)
         saveSettings()
+        // D4: el alias es de la cuenta i se sincroniza; puerto, reles i
+        // direcciones son de cada aparato i no viajan.
+        if (settings.alias != oldAlias) {
+            val lamport = nextSyncLamport()
+            vault.put("syncAliasMark", syncMarkBytes(lamport, identity.signingPublicKey))
+            emitSyncEvent(SYNC_ALIAS, Wire.concat(Wire.utf8(settings.alias)), lamport)
+        }
     }
 
     private fun relayAddresses(): List<Address> =
@@ -542,9 +555,17 @@ class Messenger(
             identity.signingPublicKey, request.deviceKey, deviceId,
             request.name, request.platform, request.bundle, now, revocationEpoch, identity::sign
         )
-        deviceRegistry += LinkedDevice(cert, request.bundle, request.addresses)
+        val newDevice = LinkedDevice(cert, request.bundle, request.addresses)
+        deviceRegistry += newDevice
         saveDevicesLocked()
-        PairingResponse.seal(request, cert, myAccountCard())
+        val accountCard = myAccountCard()
+        // D4: el ordenador recien vinculado recibe contactos e historial
+        // acotado sin añadir nada a mano, cifrado para el por la sesion de
+        // ese par de aparatos. I los demas aparatos mios reciben la tarjeta
+        // v3 nueba para k su fan-out incluya al recien llegado.
+        sendSyncSnapshot(newDevice)
+        emitSyncEvent(SYNC_ACCOUNT_CARD, Wire.concat(accountCard.toBytes()))
+        PairingResponse.seal(request, cert, accountCard)
     }
 
     /**
@@ -605,14 +626,18 @@ class Messenger(
                     "PRIVATE_ADDRESSES:" + accountCard.privateAddresses.joinToString(",")
                 )
             }
-            return@synchronized upsertAccountContact(accountCard)
+            val contact = upsertAccountContact(accountCard)
+            emitSyncContact(contact)
+            return@synchronized contact
         }
         val card = ContactCard.fromAnyText(cardText)
         require(card.contactId != accountId) { "That is your own card." }
         if (!allowPrivateAddresses && card.privateAddresses.isNotEmpty()) {
             throw IllegalArgumentException("PRIVATE_ADDRESSES:" + card.privateAddresses.joinToString(","))
         }
-        upsertContact(card, viaGroup = false)
+        val contact = upsertContact(card, viaGroup = false)
+        emitSyncContact(contact)
+        contact
     }
 
     /**
@@ -702,7 +727,10 @@ class Messenger(
     }
 
     fun setVerified(id: String, verified: Boolean) = synchronized(lock) {
-        contactMap[id]?.let { it.verified = verified; saveContact(it); listener?.onContactsChanged() }
+        contactMap[id]?.let {
+            it.verified = verified; saveContact(it); listener?.onContactsChanged()
+            emitSyncContact(it)
+        }
     }
 
     fun deleteContact(id: String, deleteHistory: Boolean = false) = synchronized(lock) {
@@ -716,6 +744,15 @@ class Messenger(
         }
         // cardGen/<id> se guarda a proposito: volver a añadir una tarjeta vieja no deve hacer rollback.
         listener?.onContactsChanged()
+        // D4: el borrado viaja a mis otros aparatos con su marca de reloj,
+        // para k una foto vieja no resucite el contacto alli.
+        val lamport = nextSyncLamport()
+        vault.put("syncTomb/$id", syncMarkBytes(lamport, identity.signingPublicKey))
+        emitSyncEvent(
+            SYNC_CONTACT_DELETE,
+            Wire.concat(Wire.utf8(id), byteArrayOf(if (deleteHistory) 1 else 0)),
+            lamport
+        )
     }
 
     // --------------------------------------------------------- conversaciones
@@ -726,6 +763,17 @@ class Messenger(
     private fun addMessage(conv: String, msg: ChatMessage): Boolean {
         val list = conversations.getOrPut(conv) { ArrayList() }
         if (list.any { it.id == msg.id }) return false
+        // D4: un estado sincronizado puede llegar antes k el mensaje (la
+        // copia propia va por un camino i el leido por otro). Se guarda i
+        // se aplica al aparecer el mensaje, sin bajar nunca el estado.
+        vault.get("syncState/$conv/${msg.id}")?.let { raw ->
+            val pending = MessageStatus.values().getOrNull(raw.firstOrNull()?.toInt() ?: -1)
+            if (pending != null) {
+                vault.delete("syncState/$conv/${msg.id}")
+                if (msg.outgoing && statusRank(pending) > statusRank(msg.status)) msg.status = pending
+                if (!msg.outgoing && pending == MessageStatus.READ) msg.status = MessageStatus.READ
+            }
+        }
         list += msg
         while (list.size > MAX_CHAT_MESSAGES) list.removeAt(0)
         var bytes = list.sumOf { it.text.length }
@@ -923,7 +971,11 @@ class Messenger(
                 }
             }
         }
-        if (unread.isNotEmpty()) { saveChat(contactId); poke() }
+        if (unread.isNotEmpty()) {
+            saveChat(contactId); poke()
+            // D4: leido en este aparato = leido en todos los mios.
+            for (msg in unread) emitSyncState(contactId, msg.id, MessageStatus.READ)
+        }
     }
 
     // ---------------------------------------------------------------- grupos
@@ -1370,6 +1422,14 @@ class Messenger(
                 enqueue(contact, byteArrayOf(RECEIPT) + Wire.concat(opened.messageId, byteArrayOf(1)), "", null,
                     entryOverride = entry, target = deviceFor(contact, entry.deviceKey))
                 poke()
+                // D4: si el remitente no hizo fan-out (tarjeta v2), mis otros
+                // aparatos reciben el mensaje por sincronizacion. Si lo hizo,
+                // el id comun deduplica i no pasa nada.
+                if (added) emitSyncHistory(
+                    contact.id,
+                    listOf(ChatMessage(chatId, false, contact.id, text, sentAt, MessageStatus.RECEIVED)
+                        .also { it.wireId = Wire.hex(opened.messageId) })
+                )
                 if (added) FrameResult.AcceptedPersisted else FrameResult.Duplicate
             }
             SELF_COPY -> {
@@ -1425,8 +1485,31 @@ class Messenger(
                         it.outgoing && receiptId in it.wireId.split(",")
                     }?.id
                     ?: receiptId
-                updateStatus(contact.id, chatId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
+                val newStatus = if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED
+                updateStatus(contact.id, chatId, newStatus)
+                // D4: la copia propia en el ordenador deja de kedarse en
+                // SENT: entregado/leido se refleja en todos mis aparatos.
+                emitSyncState(contact.id, chatId, newStatus)
                 FrameResult.AcceptedPersisted
+            }
+            SYNC -> {
+                // D4: sincronizacion solo entre aparatos de mi cuenta con
+                // certificado vivo (resolveAccount ya lo exigio al iniciar la
+                // sesion; aki se repite por si el certificado caduco despues)
+                // i nunca conmigo mismo. Un contacto normal k mande SYNC es
+                // basura o suplantacion i se rechaza.
+                if (entry.contactId != accountId ||
+                    entry.deviceKey.contentEquals(identity.signingPublicKey) ||
+                    resolveAccount(entry.deviceKey) != accountId
+                ) return FrameResult.RejectedInvalid
+                if (body.size > MAX_SYNC_PAYLOAD_BYTES) return FrameResult.RejectedInvalid
+                val events = try { Wire.split(body, maxFields = 256, maxFieldBytes = MAX_SYNC_PAYLOAD_BYTES) }
+                    catch (_: Exception) { return FrameResult.RejectedInvalid }
+                var ok = true
+                for (event in events) {
+                    if (!applySyncEvent(entry, event)) ok = false
+                }
+                if (ok) FrameResult.AcceptedPersisted else FrameResult.RejectedInvalid
             }
             GROUP_TEXT -> {
                 val f = try { Wire.split(body) } catch (_: Exception) { return FrameResult.RejectedInvalid }
@@ -1491,6 +1574,339 @@ class Messenger(
         }
     }
 
+
+    // ------------------------------------------ sincronizacion (D4)
+
+    // Tipos de evento SYNC. El evento lleva reloj logico i clave del aparato
+    // k lo emite; la sesion por par de aparatos ya autentica k ese aparato
+    // es de mi cuenta, i el campo tiene k coincidir con el de la sesion.
+    private fun nextSyncLamport(): Long {
+        syncClock++
+        vault.put("syncClock", Wire.longBytes(syncClock))
+        return syncClock
+    }
+
+    private fun syncMarkBytes(lamport: Long, deviceKey: ByteArray): ByteArray =
+        Wire.concat(Wire.longBytes(lamport), deviceKey)
+
+    /** Compara marcas (reloj, aparato): positivo si la primera gana. */
+    private fun compareSyncMark(aLamport: Long, aDevice: ByteArray, raw: ByteArray?): Int {
+        if (raw == null) return 1
+        val f = try { Wire.split(raw) } catch (_: Exception) { return 1 }
+        if (f.size != 2 || f[0].size != 8) return 1
+        val bLamport = Wire.toLong(f[0])
+        if (aLamport != bLamport) return if (aLamport > bLamport) 1 else -1
+        return Wire.hex(aDevice).compareTo(Wire.hex(f[1]))
+    }
+
+    private fun syncEventBytes(type: Byte, body: ByteArray, lamport: Long): ByteArray =
+        Wire.concat(
+            Wire.longBytes(lamport), identity.signingPublicKey,
+            byteArrayOf(type), body
+        )
+
+    /** Manda un evento a mis otros aparatos. Sin aparatos, no cuesta nada. */
+    private fun emitSyncEvent(type: Byte, body: ByteArray, lamport: Long = nextSyncLamport()) {
+        val own = ownOtherDevices()
+        if (own.isEmpty()) return
+        val payload = byteArrayOf(SYNC) + Wire.concat(listOf(syncEventBytes(type, body, lamport)))
+        for (device in own) {
+            try {
+                enqueue(
+                    selfContact(device), payload, "", null,
+                    sessionAccountId = accountId, awaitReceiptOverride = false
+                )
+            } catch (_: Exception) { /* un aparato mio caducado no bloquea */ }
+        }
+    }
+
+    private fun emitSyncContact(contact: Contact) {
+        val kind: Byte
+        val cardBytes: ByteArray
+        when {
+            contact.accountCard != null -> { kind = 3; cardBytes = contact.accountCard!!.toBytes() }
+            contact.card.signature.isNotEmpty() -> { kind = 2; cardBytes = contact.card.toBytes() }
+            else -> return // tarjeta v1 sin firma: no se reparte por sincronizacion
+        }
+        emitSyncEvent(
+            SYNC_CONTACT,
+            Wire.concat(
+                byteArrayOf(kind), cardBytes,
+                byteArrayOf(if (contact.verified) 1 else 0),
+                byteArrayOf(if (contact.viaGroup) 1 else 0)
+            )
+        )
+    }
+
+    private fun emitSyncState(conv: String, msgId: String, status: MessageStatus) {
+        if (ownOtherDevices().isEmpty()) return
+        emitSyncEvent(
+            SYNC_STATE,
+            Wire.concat(Wire.utf8(conv), Wire.utf8(msgId), byteArrayOf(status.ordinal.toByte()))
+        )
+    }
+
+    private fun emitSyncHistory(conv: String, messages: List<ChatMessage>) {
+        if (messages.isEmpty() || ownOtherDevices().isEmpty()) return
+        emitSyncEvent(
+            SYNC_HISTORY,
+            Wire.concat(listOf(Wire.utf8(conv)) + messages.map { it.toBytes() })
+        )
+    }
+
+    /** Pide la foto inicial a mis otros aparatos (el primario la manda). */
+    fun requestSync() = synchronized(lock) {
+        emitSyncEvent(SYNC_REQUEST, Wire.concat(emptyList()))
+    }
+
+    /**
+     * Foto inicial para un aparato mio: alias, contactos i historial
+     * reciente acotado, en frames SYNC troceados. Idempotente: aplicarla
+     * dos veces no duplica contactos ni mensajes.
+     */
+    private fun sendSyncSnapshot(device: LinkedDevice) {
+        val lamport = nextSyncLamport()
+        val events = ArrayList<ByteArray>()
+        events += syncEventBytes(
+            SYNC_ALIAS, Wire.concat(Wire.utf8(settings.alias)), lamport
+        )
+        for (contact in contactMap.values) {
+            val kind: Byte
+            val cardBytes: ByteArray
+            when {
+                contact.accountCard != null -> { kind = 3; cardBytes = contact.accountCard!!.toBytes() }
+                contact.card.signature.isNotEmpty() -> { kind = 2; cardBytes = contact.card.toBytes() }
+                else -> continue
+            }
+            events += syncEventBytes(
+                SYNC_CONTACT,
+                Wire.concat(
+                    byteArrayOf(kind), cardBytes,
+                    byteArrayOf(if (contact.verified) 1 else 0),
+                    byteArrayOf(if (contact.viaGroup) 1 else 0)
+                ),
+                lamport
+            )
+        }
+        var historyTotal = 0
+        var snapshotBytes = events.sumOf { it.size }
+        for ((conv, messages) in conversations) {
+            if (conv.startsWith("g:")) continue // grupos por dispositivos: D5
+            val recent = messages.takeLast(MAX_SYNC_HISTORY_PER_CHAT)
+            var chunk = ArrayList<ChatMessage>()
+            var chunkBytes = 0
+            fun flushChunk() {
+                if (chunk.isEmpty()) return
+                events += syncEventBytes(
+                    SYNC_HISTORY,
+                    Wire.concat(listOf(Wire.utf8(conv)) + chunk.map { it.toBytes() }),
+                    lamport
+                )
+                chunk = ArrayList(); chunkBytes = 0
+            }
+            for (msg in recent) {
+                if (historyTotal >= MAX_SYNC_HISTORY_TOTAL) break
+                val size = msg.toBytes().size + 4
+                if (snapshotBytes + size > MAX_SYNC_SNAPSHOT_BYTES) break
+                if (chunkBytes + size > MAX_SYNC_CHUNK_BYTES) flushChunk()
+                chunk += msg; chunkBytes += size; snapshotBytes += size; historyTotal++
+            }
+            flushChunk()
+        }
+        events += syncEventBytes(SYNC_SNAPSHOT_END, Wire.concat(emptyList()), lamport)
+        // Trocear eventos en frames acotados, en orden: el fin de foto va
+        // el ultimo i marca k ya no ay k pedirla al arrancar.
+        var batch = ArrayList<ByteArray>()
+        var batchBytes = 0
+        fun flushBatch() {
+            if (batch.isEmpty()) return
+            val payload = byteArrayOf(SYNC) + Wire.concat(batch)
+            try {
+                enqueue(
+                    selfContact(device), payload, "", null,
+                    sessionAccountId = accountId, awaitReceiptOverride = false
+                )
+            } catch (_: Exception) { /* se puede volver a pedir con requestSync */ }
+            batch = ArrayList(); batchBytes = 0
+        }
+        for (event in events) {
+            if (batchBytes + event.size + 4 > MAX_SYNC_CHUNK_BYTES) flushBatch()
+            batch += event; batchBytes += event.size + 4
+        }
+        flushBatch()
+    }
+
+    /** Aplica un evento de un aparato mio. False si viene mal formado. */
+    private fun applySyncEvent(entry: SessionEntry, raw: ByteArray): Boolean {
+        val f = try { Wire.split(raw, maxFields = 4, maxFieldBytes = MAX_SYNC_PAYLOAD_BYTES) }
+            catch (_: Exception) { return false }
+        if (f.size != 4 || f[0].size != 8 || f[1].size != 32 || f[2].size != 1) return false
+        val lamport = Wire.toLong(f[0])
+        val fromDevice = f[1]
+        // El evento dice de k aparato viene i la sesion lo confirma: si no
+        // coinciden, alguien esta reenviando eventos ajenos.
+        if (!fromDevice.contentEquals(entry.deviceKey)) return false
+        if (lamport > syncClock) {
+            syncClock = lamport
+            vault.put("syncClock", Wire.longBytes(syncClock))
+        }
+        val body = f[3]
+        return try {
+            when (f[2][0]) {
+                SYNC_CONTACT -> {
+                    val b = Wire.split(body, maxFields = 4, maxFieldBytes = 64 * 1024)
+                    if (b.size != 4 || b[0].size != 1) return false
+                    val contact = when (b[0][0].toInt()) {
+                        3 -> AccountCard.fromBytes(b[1], clock()).let { card ->
+                            if (card.contactId == accountId) return true
+                            if (compareSyncMark(lamport, fromDevice, vault.get("syncTomb/${card.contactId}")) <= 0) {
+                                return true // borrado mas nuevo: la foto vieja no resucita
+                            }
+                            upsertAccountContact(card)
+                        }
+                        2 -> ContactCard.fromBytes(b[1]).let { card ->
+                            if (card.contactId == accountId) return true
+                            if (compareSyncMark(lamport, fromDevice, vault.get("syncTomb/${card.contactId}")) <= 0) {
+                                return true
+                            }
+                            upsertContact(card, viaGroup = b[3][0].toInt() == 1)
+                        }
+                        else -> return false
+                    }
+                    contact.verified = b[2][0].toInt() == 1
+                    saveContact(contact)
+                    listener?.onContactsChanged()
+                    true
+                }
+                SYNC_CONTACT_DELETE -> {
+                    val b = Wire.split(body, maxFields = 2)
+                    if (b.size != 2 || b[1].size != 1) return false
+                    val id = Wire.string(b[0])
+                    if (id == accountId) return true
+                    if (compareSyncMark(lamport, fromDevice, vault.get("syncTomb/$id")) <= 0) return true
+                    vault.put("syncTomb/$id", syncMarkBytes(lamport, fromDevice))
+                    contactMap.remove(id)
+                    vault.delete("contact/$id")
+                    sessions.entries.filter { it.value.contactId == id }
+                        .forEach { sessions.remove(it.key); vault.delete("session/${it.key}") }
+                    outbox.removeAll { it.contactId == id }
+                    saveOutbox()
+                    if (b[1][0].toInt() == 1) {
+                        conversations.remove(id)
+                        vault.delete("chat/$id")
+                    }
+                    listener?.onContactsChanged()
+                    true
+                }
+                SYNC_ALIAS -> {
+                    val b = Wire.split(body, maxFields = 1)
+                    if (b.size != 1) return false
+                    if (compareSyncMark(lamport, fromDevice, vault.get("syncAliasMark")) <= 0) return true
+                    vault.put("syncAliasMark", syncMarkBytes(lamport, fromDevice))
+                    val alias = Wire.string(b[0]).trim().ifEmpty { "NEXUS" }.take(64)
+                    if (alias != settings.alias) {
+                        settings.alias = alias
+                        saveSettings()
+                        listener?.onContactsChanged()
+                    }
+                    true
+                }
+                SYNC_STATE -> {
+                    val b = Wire.split(body, maxFields = 3)
+                    if (b.size != 3 || b[2].size != 1) return false
+                    val conv = Wire.string(b[0])
+                    val msgId = Wire.string(b[1])
+                    val status = MessageStatus.values().getOrNull(b[2][0].toInt()) ?: return false
+                    val msg = conversations[conv]?.firstOrNull { it.id == msgId }
+                    if (msg == null) {
+                        // Estado antes k el mensaje: se guarda i addMessage lo aplica.
+                        vault.put("syncState/$conv/$msgId", byteArrayOf(status.ordinal.toByte()))
+                    } else if (msg.outgoing) {
+                        updateStatus(conv, msgId, status)
+                    } else if (status == MessageStatus.READ && msg.status == MessageStatus.RECEIVED) {
+                        msg.status = MessageStatus.READ
+                        saveChat(conv)
+                        listener?.onMessageUpdated(conv, msg)
+                    }
+                    true
+                }
+                SYNC_HISTORY -> {
+                    val b = Wire.split(body, maxFields = 512, maxFieldBytes = 128 * 1024)
+                    if (b.isEmpty()) return false
+                    val conv = Wire.string(b[0])
+                    if (conv.isEmpty() || conv == accountId || conv.startsWith("g:")) return true
+                    var changed = false
+                    for (rawMsg in b.drop(1)) {
+                        val incoming = ChatMessage.fromBytes(rawMsg)
+                        if (incoming.text.isEmpty() || incoming.text.length > MAX_TEXT_CHARS) continue
+                        val existing = conversations[conv]?.firstOrNull { it.id == incoming.id }
+                        if (existing == null) {
+                            // addMessage ordena al final; el historial viejo se
+                            // reordena por hora despues de meter el lote.
+                            if (addMessage(conv, incoming)) changed = true
+                        } else {
+                            // Mismo mensaje: solo puede subir el estado.
+                            val before = existing.status
+                            if (existing.outgoing && statusRank(incoming.status) > statusRank(existing.status)) {
+                                existing.status = incoming.status
+                            }
+                            if (!existing.outgoing && incoming.status == MessageStatus.READ &&
+                                existing.status == MessageStatus.RECEIVED
+                            ) existing.status = MessageStatus.READ
+                            if (existing.status != before) {
+                                changed = true
+                                listener?.onMessageUpdated(conv, existing)
+                            }
+                        }
+                    }
+                    if (changed) {
+                        conversations[conv]?.sortBy { it.timestamp }
+                        saveChat(conv)
+                    }
+                    true
+                }
+                SYNC_REQUEST -> {
+                    // Solo el primario manda la foto completa; un vinculado
+                    // pide, no reparte el historial de la cuenta.
+                    if (linkedCertificate != null) return true
+                    val device = deviceFor(contactFor(accountId)!!, entry.deviceKey) ?: return true
+                    sendSyncSnapshot(device)
+                    true
+                }
+                SYNC_ACCOUNT_CARD -> {
+                    // Tarjeta v3 nueba del primario (otro aparato vinculado):
+                    // el vinculado actualiza su vista si no es rollback i el
+                    // sigue dentro. El primario la firma, el vinculado nunca.
+                    if (linkedCertificate == null) return true
+                    val b = Wire.split(body, maxFields = 1, maxFieldBytes = 64 * 1024)
+                    if (b.size != 1) return false
+                    val card = AccountCard.fromBytes(b[0], clock())
+                    val cert = linkedCertificate!!
+                    if (!card.accountKey.contentEquals(cert.accountKey)) return false
+                    if (card.generation < (linkedAccountCard?.generation ?: 0L)) return true
+                    if (card.devices.none {
+                            it.deviceKey.contentEquals(identity.signingPublicKey) &&
+                                it.certificate?.signature?.contentEquals(cert.signature) == true
+                        }
+                    ) return true
+                    linkedAccountCard = card
+                    vault.put("linked", Wire.concat(cert.toBytes(), card.toBytes()))
+                    true
+                }
+                SYNC_SNAPSHOT_END -> {
+                    vault.put("syncDone", byteArrayOf(1))
+                    true
+                }
+                else -> false
+            }
+        } catch (_: Exception) {
+            // Tarjeta caducada o de generacion vieja en una foto: se salta
+            // ese evento, no se tumba el lote entero ni se confirma basura
+            // como buena a proposito: el frame ya se autentico por sesion.
+            true
+        }
+    }
+
     // ------------------------------------------------------------ red
 
     fun start() {
@@ -1510,6 +1926,12 @@ class Messenger(
                 TcpListener(0, ::handleFrame).also { it.start() }
             }
             running = true
+        }
+        // D4: un vinculado k nunca recibio la foto inicial (se vinculo con
+        // una version vieja o la foto se perdio) la pide al arrancar. Con la
+        // marca puesta no se pide mas: despues solo viajan eventos.
+        if (synchronized(lock) { linkedCertificate != null && vault.get("syncDone") == null }) {
+            try { requestSync() } catch (_: Exception) { }
         }
         worker = Thread({
             while (running) {
@@ -1838,6 +2260,15 @@ const val GROUP_UPDATE: Byte = 4
         const val REKEY_CONFIRM: Byte = 7
         const val TEXT2: Byte = 8
         const val SELF_COPY: Byte = 9
+        const val SYNC: Byte = 10
+        const val SYNC_CONTACT: Byte = 1
+        const val SYNC_CONTACT_DELETE: Byte = 2
+        const val SYNC_ALIAS: Byte = 3
+        const val SYNC_STATE: Byte = 4
+        const val SYNC_HISTORY: Byte = 5
+        const val SYNC_REQUEST: Byte = 6
+        const val SYNC_ACCOUNT_CARD: Byte = 7
+        const val SYNC_SNAPSHOT_END: Byte = 8
         const val FETCH_PAGE_BYTES = 1024 * 1024
         const val DAY_MILLIS = 86_400_000L
         const val CARD_LIFETIME_MILLIS = 30L * 24 * 3600 * 1000
@@ -1855,5 +2286,12 @@ const val GROUP_UPDATE: Byte = 4
         const val MAX_CHAT_BYTES = 8 * 1024 * 1024
         const val MAX_OUTBOX_ITEMS = 1024
         const val MAX_OUTBOX_BYTES = 16 * 1024 * 1024
+        // D4: topes de sincronizacion. Cada frame SYNC va acotado i la foto
+        // inicial tambien: contactos todos, historial reciente acotado.
+        const val MAX_SYNC_PAYLOAD_BYTES = 64 * 1024
+        const val MAX_SYNC_CHUNK_BYTES = 24 * 1024
+        const val MAX_SYNC_SNAPSHOT_BYTES = 4 * 1024 * 1024
+        const val MAX_SYNC_HISTORY_PER_CHAT = 200
+        const val MAX_SYNC_HISTORY_TOTAL = 2000
     }
 }

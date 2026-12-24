@@ -4,6 +4,19 @@
  * como RelayClient.call. Windows XP+ (Winsock2 + CryptGenRandom),
  * Linux i686+ i macOS. Nada de TLS: el transporte es TCP plano con
  * cifrado E2E propio, igual k en Android. */
+/* Con -std=c11 a secas glibc esconde lo POSIX: sin esto netdb.h no
+ * declara struct addrinfo ni getaddrinfo/freeaddrinfo i Ubuntu no
+ * compila (Windows pasaba por k Winsock no pide nada). Las macros de
+ * caracteristicas van antes de cualquier include, tambien del nuestro.
+ * En macOS _POSIX_C_SOURCE esconderia arc4random_buf, asi k se pide
+ * tambien lo de Darwin. */
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE 1
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
 #include "nexus_lite/relay.h"
 
 #include <stdlib.h>

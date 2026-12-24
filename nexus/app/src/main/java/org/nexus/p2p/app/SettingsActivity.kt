@@ -108,7 +108,39 @@ class SettingsActivity : Activity() {
                                     .format(java.util.Date(cert.expiresAtMillis))
                         } else ""
                 ))
+                // Fase D5a: revocar corta los mensajes futuros de ese
+                // ordenador; lo ya sincronizado alli no se borra a distancia.
+                root.addView(button("Revocar «${device.name}»") {
+                    AlertDialog.Builder(this)
+                        .setTitle("Revocar «${device.name}»")
+                        .setMessage(
+                            "Ese ordenador dejará de recibir mensajes de tu cuenta y de poder " +
+                                "enviar como tú. Tus contactos recibirán tu tarjeta actualizada. " +
+                                "Lo que ya tenga sincronizado no se puede borrar a distancia: " +
+                                "si lo has perdido, borra también su disco o cambia tus claves."
+                        )
+                        .setPositiveButton("Revocar") { _, _ ->
+                            try {
+                                messenger.revokeDevice(device.deviceKey)
+                                toast("«${device.name}» revocado.")
+                                recreate()
+                            } catch (e: Exception) {
+                                toast("No se pudo revocar: ${e.message}")
+                            }
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .showSecure()
+                })
             }
+            root.addView(button("Renovar certificados de dispositivos") {
+                try {
+                    val n = messenger.renewDeviceCertificates(force = true)
+                    toast(if (n > 0) "Certificados renovados: $n." else "Nada que renovar.")
+                    recreate()
+                } catch (e: Exception) {
+                    toast("No se pudo renovar: ${e.message}")
+                }
+            })
         }
         root.addView(button("Vincular un ordenador (escanear su QR)") {
             pairingScanPending = true
@@ -126,7 +158,7 @@ class SettingsActivity : Activity() {
         })
         root.addView(label(
             "El ordenador vinculado tendrá su propia clave: tu clave principal nunca sale de este móvil. " +
-                "En esta fase queda vinculado y aparece aquí; recibir los mensajes también en el ordenador llega en la siguiente."
+                "Recibe los mensajes de tu cuenta y puedes revocarlo aquí cuando quieras."
         ))
         // Fase 7F: copia distribuida. Textos en español normal; el
         // consentimiento de guardar partes de otros nace apagado.

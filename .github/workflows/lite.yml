@@ -48,11 +48,11 @@ jobs:
           print(f"cli binary {size} bytes")
           assert size <= 1536*1024, "supera techo CLI 1.5 MB"
           PY
-      # el script ya ace las dos cosas: la fase seed-file de L2a i la
-      # de sesiones L2b2 con alice/bob (init, tarjeta, add-contact,
-      # send i poll con texto i recibo en los dos sentidos), asi k
-      # no se duplica un smoke send/poll en bash aki, seria probar lo
-      # mismo dos veces i mantenerlo en dos sitios
+      # el script ya ace las tres cosas: la fase seed-file de L2a, la
+      # de sesiones L2b2 con alice/bob i la de vinculado L3 (bob
+      # vincula un ordenador Lite, recibe la foto, manda como la
+      # cuenta con fan-out i copia propia, i al revocarlo se
+      # desvincula solo), asi k no se duplica un smoke en bash aki
       - name: Interop CLI Lite contra rele v3 independiente (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash

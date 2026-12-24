@@ -97,7 +97,15 @@ class Messenger(
         // el cable (distinto por copia; chatMessageId es el comun).
         val deviceKeyHex: String = "",
         val addresses: List<String> = emptyList(),
-        val wireMessageId: String = ""
+        val wireMessageId: String = "",
+        // Etiqueta del buzon de sesion capturada al encolar. Normalmente
+        // se recalcula de la sesion viva (rota por dia), pero si la sesion
+        // se borra antes de depositar - el aviso de revocacion, k se
+        // encola i acto seguido se corta la sesion con el revocado - sin
+        // esto no ay etiqueta k calcular i el frame se keda en cola para
+        // siempre sin salir nunca por el rele. Solo es el buzon, no
+        // autentica nada: el frame ya va sellado.
+        val mailboxTag: ByteArray = ByteArray(0)
     ) {
         @Volatile var meshedAt = 0L
         @Volatile var attempts = 0
@@ -254,7 +262,10 @@ class Messenger(
                     item.conversationId, item.chatMessageId, item.awaitReceipt,
                     Wire.string(f[10]),
                     Wire.string(f[11]).split("\n").filter { it.isNotBlank() },
-                    Wire.string(f[12])
+                    Wire.string(f[12]),
+                    // campo 14, de despues: un outbox viejo no lo trae i
+                    // se lee igual k antes, sin etiqueta guardada
+                    if (f.size > 13) f[13] else ByteArray(0)
                 ).also { it.transportState = item.transportState; it.attempts = item.attempts }
                 else item
             }
@@ -316,7 +327,8 @@ class Messenger(
             byteArrayOf(if (it.isInit) 1 else 0), Wire.utf8(it.conversationId), Wire.utf8(it.chatMessageId),
             byteArrayOf(if (it.awaitReceipt) 1 else 0), byteArrayOf(it.transportState.toByte()),
             Wire.intBytes(it.attempts), Wire.utf8(it.deviceKeyHex),
-            Wire.utf8(it.addresses.joinToString("\n")), Wire.utf8(it.wireMessageId)
+            Wire.utf8(it.addresses.joinToString("\n")), Wire.utf8(it.wireMessageId),
+            it.mailboxTag
         )
     }))
 
@@ -1475,7 +1487,8 @@ class Messenger(
                 ?: (conversationId == contact.id && payload.isNotEmpty() && payload[0] == TEXT),
             deviceKeyHex = Wire.hex(deviceKey),
             addresses = target?.addresses ?: contact.card.addresses,
-            wireMessageId = messageId
+            wireMessageId = messageId,
+            mailboxTag = entry.session.tagToPeer()
         )
         saveOutbox()
         // Despertar aki, en el unico sitio donde nace un item del outbox, i
@@ -2489,6 +2502,11 @@ class Messenger(
                 ?: contact?.card?.identityKey ?: return@synchronized null
             inboxTag(key, clock())
         } else sessions[item.sessionHex]?.session?.tagToPeer()
+            // Sesion ya borrada (aviso de revocacion): vale la etiqueta
+            // capturada al encolar, k el destinatario sondea el buzon de
+            // hoy i el de ayer. Sin sesion no se puede sellar nada nuebo,
+            // solo depositar este frame ya sellado.
+            ?: item.mailboxTag.takeIf { it.isNotEmpty() }
     }
 
     fun interestTags(): List<ByteArray> {

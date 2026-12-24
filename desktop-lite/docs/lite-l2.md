@@ -102,3 +102,73 @@ L2b1; esto es lo k entra ahora, i lo k no entra tambien se dice.
   una fase aparte. K los formatos sean los de Messenger i k dos
   Lite se entiendan por el rele no es lo mismo k aberlo probado
   contra el movil, i no se vende como si lo fuera.
+
+## L3: vinculado Lite como WhatsApp
+
+La CLI Lite ya puede ser un dispositivo vinculado de la cuenta del
+móvil, y también hacer de primario para vincular otro Lite (útil
+para probar y para un PC viejo como principal, aunque el primario
+de verdad sigue siendo el móvil):
+
+- `link-request <dir> [nombre] [--qr]` enseña la solicitud
+  `nexuslink1:`/`NEXUSLINK1:` firmada por este aparato, válida 10
+  minutos; el nonce pendiente se guarda en el vault
+  (`pairingNonce`, como Messenger). `link-accept <dir> <archivo>`
+  abre la respuesta sellada `nexuslink2:` con las preclaves propias,
+  comprueba que el certificado es para esta clave, que encadena a
+  la cuenta de la tarjeta v3 y que la tarjeta incluye este aparato,
+  y guarda `linked` = Wire(certificado, tarjeta v3) en el vault.
+  La clave privada principal nunca sale del móvil.
+- `approve-pairing <dir> <solicitud> [respuesta]` en el primario:
+  registra el aparato en `devices` (Wire con época de revocación y
+  lista, como Messenger), firma su certificado de 90 días, le manda
+  la foto inicial por SYNC y enseña/garda la respuesta sellada.
+  `devices <dir>` lista la cuenta y sus aparatos. `card --account`
+  enseña la tarjeta v3 `nexus3:`/`NEXUS3:` (el vinculado enseña la
+  del primario, no firma tarjetas de cuenta).
+- `add-contact` acepta tarjetas v3 con anti-rollback de generación
+  y de época de revocación, direcciones privadas solo con
+  `--allow-private`, y guarda el contacto en el formato de
+  `Contact.toBytes` (5 campos con la v3 al final). Un contacto v3
+  ya guardado se carga y se usa, ya no se salta.
+- Envío con fan-out por dispositivo (máximo 5, sesión por par de
+  aparatos, TEXT2 con id común), copia propia SELF_COPY a mis otros
+  aparatos con la tarjeta del contacto, y el vinculado envía como
+  la cuenta: el receptor resuelve su clave solo si está en la
+  tarjeta v3 con certificado vivo de la época vigente. El 1:1
+  contra una tarjeta v2 sin aparatos propios no cambia de formato.
+- SYNC entre aparatos propios: foto inicial al vincular (alias y
+  contactos; Lite no guarda historial de chat, así que no hay
+  mensajes que mandar en la foto y el historial que llega se
+  enseña al llegar y se deduplica por id, no se guarda), contacto
+  añadido/borrado, alias, estado, historial, petición de foto si
+  el vinculado nunca la recibió (`sync-request` y automático en
+  `poll` con freno de una hora), tarjeta de cuenta nueva y fin de
+  foto. Solo se acepta SYNC de un aparato de mi cuenta con
+  certificado vivo, y el evento tiene que venir del aparato de la
+  sesión.
+- Revocación: `revoke-device <dir> <nombre|clave-hex>` en el
+  primario sube la época, reemite los certificados de los que
+  quedan, avisa al revocado con la tarjeta nueva (un cliente
+  honesto se desvincula solo al recibirla), reparte la tarjeta v3
+  a mis aparatos y a los contactos, y al aplicarla los contactos
+  purgan sesiones y cola hacia el revocado. Revocar corta el
+  futuro, no borra lo ya sincronizado. `renew-certificates
+  [--force]` renueva los que caducan en 30 días o menos (también
+  automático en `poll` del primario y al pedir foto); el vinculado
+  adopta su certificado nuevo por SYNC.
+- Techos de siempre: sin hilos ni malloc, sesiones máximo 24 y
+  outbox máximo 16 items en la CLI, y el fan-out entero tiene que
+  caber en el valor de 32 KiB del vault o se rechaza con error
+  claro antes de sellar nada. CI verifica test_devices, el interop
+  de vinculado contra el relé mock, binario CLI <=1,5 MB, RSS
+  <=16 MB e i686 pentium3 sin SSE2 sobre todo `src/`.
+
+Honesto: sin grupos en Lite todavía (los payloads de grupo se
+rechazan y el SYNC de grupo se salta), sin TCP directo, sin
+historial guardado (la foto no lleva mensajes y lo que llega por
+SYNC se enseña, no se persiste como conversación), y la
+interoperabilidad real contra Android sigue en su fase aparte:
+los formatos son los de Messenger byte a byte y el interop de CI
+vincula dos Lite de verdad por el relé mock, que no es lo mismo
+que haberlo probado contra el móvil.

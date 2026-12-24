@@ -96,7 +96,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+}
+
+// Kotlin 2.4 ya no asepta el kotlinOptions de antes con el jvmTarget
+// komo texto: eso da error al konfigurar. Se pone en el bloke nuebo
+// compilerOptions, kon el tipo JvmTarget de berdad, i el 17 se keda
+// igual k el de compileOptions para k Java i Kotlin no se peleen.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }

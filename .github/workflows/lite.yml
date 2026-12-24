@@ -21,7 +21,7 @@ jobs:
         os: [ubuntu-24.04, windows-2022, macos-latest]
     steps:
       - name: Descargar código
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Compilar y testear núcleo C
         shell: bash
         run: |
@@ -40,14 +40,25 @@ jobs:
           print(f"bench binary {size} bytes")
           assert size <= 1536*1024, "supera techo CLI 1.5 MB"
           PY
+          CLI=$(find build-lite -name nexus-lite -o -name nexus-lite.exe | head -1)
+          ls -l "$CLI"
+          python3 - "$CLI" <<'PY'
+          import os,sys
+          size=os.path.getsize(sys.argv[1])
+          print(f"cli binary {size} bytes")
+          assert size <= 1536*1024, "supera techo CLI 1.5 MB"
+          PY
+      - name: Interop CLI Lite contra rele v3 independiente (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: python3 desktop-lite/tools/interop_relay.py ./build-lite/nexus-lite
       - name: i686 pentium3 sin SSE2 (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib
-          for f in desktop-lite/src/*.c; do
-            gcc -m32 -march=pentium3 -mno-sse -mno-sse2 -mfpmath=387 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
-            clang --target=i686-linux-gnu -march=pentium3 -mno-sse -mno-sse2 -mfpmath=387 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
+          for f in desktop-lite/src/*.c desktop-lite/tools/nexus_lite.c; do
+            gcc -m32 -march=pentium3 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
+            clang --target=i686-linux-gnu -march=pentium3 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
           done
           if objdump -d /tmp/*.o | grep -E '%xmm|movaps|movups|addpd|mulpd'; then
             echo "SSE2 detectado"; exit 1
@@ -56,4 +67,13 @@ jobs:
       - name: RSS del benchmark (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
-        run: /usr/bin/time -v ./build-lite/bench_crypto 2>&1 | grep -E 'Maximum resident|ms/op'
+        run: |
+          /usr/bin/time -v ./build-lite/bench_crypto 2>&1 | grep -E 'Maximum resident|ms/op'
+          /usr/bin/time -v ./build-lite/nexus-lite inbox-tag 1111111111111111111111111111111111111111111111111111111111111111 2>&1 | tee /tmp/rss-cli.txt
+          python3 - <<'PY'
+          import re
+          text=open('/tmp/rss-cli.txt').read()
+          rss=int(re.search(r'Maximum resident set size \(kbytes\): (\d+)', text).group(1))
+          print(f"cli RSS {rss} KiB")
+          assert rss <= 16*1024, "supera techo RSS CLI 16 MB"
+          PY

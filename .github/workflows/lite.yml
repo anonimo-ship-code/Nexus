@@ -60,17 +60,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
+      # ojo con el escaneo: %xmm i movaps son SSE a secas, k el pentium 3
+      # ya tenia, asi k marcarlos era un falso positivo. SSE2 de verdad es
+      # lo de doble precision (pd/sd) i los enteros empaquetados en xmm
+      # (los de MMX van en %mm). movsd/cmpsd solo cuentan si tocan xmm,
+      # k si no son las instrucciones de cadena de toda la vida
       - name: i686 pentium3 sin SSE2 (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
+          SSE2='\b(add|sub|mul|div|min|max|and|andn|or|xor|unpckh|unpckl|movmsk)pd\b|\b(add|sub|mul|div|min|max|comi|ucomi)sd\b|\b(movapd|movupd|movlpd|movhpd|shufpd|cmppd)\b|\b(movsd|cmpsd)\b.*%xmm|\bcvt(pd2ps|ps2pd|pd2pi|pd2dq|dq2pd|sd2ss|ss2sd|sd2si|si2sd)\b|\bcvtt(pd2pi|pd2dq|sd2si)\b|\b(movdqa|movdqu|movdq2q|movq2dq|pshufd|pshufhw|pshuflw|psrldq|pslldq|punpckhqdq|punpcklqdq)\b|\bp[a-z0-9]+\b.*%xmm'
           for f in desktop-lite/src/*.c desktop-lite/tools/nexus_lite.c; do
-            gcc -m32 -march=pentium3 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o" || \
-            clang --target=i686-linux-gnu -march=pentium3 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "/tmp/$(basename $f).o"
+            o="/tmp/$(basename $f).o"
+            gcc -m32 -march=pentium3 -mno-sse2 -O2 -std=c11 -I desktop-lite/include -c "$f" -o "$o" || \
+            clang --target=i686-linux-gnu -march=pentium3 -mno-sse2 -O2 -std=c11 -ffreestanding -I desktop-lite/include -c "$f" -o "$o"
+            if objdump -d "$o" | grep -E "$SSE2"; then
+              echo "SSE2 detectado en $o (de $f)"; exit 1
+            fi
+            echo "sin SSE2: $o"
           done
-          if objdump -d /tmp/*.o | grep -E '%xmm|movaps|movups|addpd|mulpd'; then
-            echo "SSE2 detectado"; exit 1
-          fi
           echo "sin SSE2"
       - name: RSS del benchmark (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'

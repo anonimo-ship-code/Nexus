@@ -70,12 +70,13 @@ private fun run(engine: DesktopEngine, opts: Options) {
             val cert = m.myDeviceCertificate()
             if (cert != null) {
                 println("Este ordenador está vinculado como «${cert.name}» a la cuenta ${m.accountId}.")
-                println("Certificado hasta: ${java.util.Date(cert.expiresAtMillis)}")
+                println("Certificado hasta: ${java.util.Date(cert.expiresAtMillis)} (época de revocación ${cert.revocationEpoch})")
+                println("Revocar se hace desde el móvil principal, en Ajustes > Dispositivos.")
             } else {
                 val linked = m.linkedDevices()
                 println("Este aparato es el principal de la cuenta ${m.accountId}.")
                 if (linked.isEmpty()) println("(sin ordenadores vinculados)")
-                linked.forEach { println("- ${it.name}") }
+                linked.forEach { println("- ${it.name} (certificado hasta ${it.certificate?.expiresAtMillis?.let { ms -> java.util.Date(ms) }})") }
             }
         }
         "add-contact" -> {

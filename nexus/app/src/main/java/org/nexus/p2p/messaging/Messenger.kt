@@ -231,7 +231,7 @@ class Messenger(
         }
         for (name in vault.names("group/")) {
             val f = Wire.split(vault.get(name)!!)
-            val state = GroupState.fromBytes(f[0])
+            val state = parseGroupState(f[0])
             groupMap[state.idHex] = GroupRecord(
                 state, f[1][0].toInt() == 1,
                 pending = f.size > 2 && f[2][0].toInt() == 1
@@ -1268,7 +1268,50 @@ class Messenger(
 
     private fun signGroup(id: ByteArray, name: String, epoch: Long, members: List<ContactCard>): GroupState {
         val admin = identity.signingPublicKey
-        return GroupState(id, name, epoch, admin, members, identity.sign(GroupState.signedBytes(id, name, epoch, admin, members)))
+        // La vista del primario k sale de una tarjeta v3 (primaryContactCard)
+        // no lleva firma v2: es solo una vista interna. Meterla tal cual en
+        // el estado firmado acia k el receptor la rechazara al verificar las
+        // tarjetas de los miembros i la invitacion nunca llegara a
+        // pendiente. En el grupo va su forma v1 (alias, bundle autentico i
+        // direcciones), k es lo k el receptor sabe verificar; la identidad
+        // la autentica el bundle i el estado entero lo firma el admin.
+        val clean = members.map { card ->
+            if (card.version >= 2 && card.signature.isEmpty()) {
+                ContactCard(card.alias, card.bundle, card.addresses)
+            } else card
+        }
+        return GroupState(id, name, epoch, admin, clean, identity.sign(GroupState.signedBytes(id, name, epoch, admin, clean)))
+    }
+
+    /**
+     * Tarjetas de miembro verificadas de un estado de grupo ya autorizado
+     * por su admin, o null si alguna no verifica. Una tarjeta v2 sin firma
+     * es la vista del primario de una v3 metida en estados firmados antes
+     * de sanearla en signGroup: se acepta solo con el bundle autentico,
+     * igual k una v1, por k el estado entero ya lo cubre la firma del
+     * admin i la identidad es la del bundle. Fuera de un grupo firmado
+     * esa vista sigue sin valer como tarjeta.
+     */
+    private fun verifiedGroupMembers(state: GroupState): List<ContactCard>? = try {
+        state.members.map { card ->
+            if (card.version >= 2 && card.signature.isEmpty()) {
+                require(card.bundle.isAuthentic()) { "bundle no autentico" }
+                card
+            } else ContactCard.fromBytes(card.toBytes())
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Estado de grupo parseado i verificado entero: firma del admin i tarjetas de miembros. */
+    private fun parseGroupState(data: ByteArray): GroupState {
+        val state = GroupState.fromBytes(data, verifyMembers = false)
+        require(IdentityVerifier.verify(state.adminKey, state.signedBytes(), state.signature)) {
+            "firma del admin no valida"
+        }
+        val members = verifiedGroupMembers(state)
+            ?: throw CryptoFailure("tarjeta de miembro no valida")
+        return GroupState(state.id, state.name, state.epoch, state.adminKey, members, state.signature)
     }
 
     private fun broadcast(state: GroupState) {
@@ -1342,11 +1385,7 @@ class Messenger(
         val existing = groupMap[state.idHex]
         if (existing != null && (!existing.state.adminKey.contentEquals(state.adminKey) || state.epoch <= existing.state.epoch)) return false
         if (existing == null && groupMap.size >= MAX_GROUPS) return false
-        val verified = try {
-            state.members.map { ContactCard.fromBytes(it.toBytes()) }
-        } catch (_: Exception) {
-            return false
-        }
+        val verified = verifiedGroupMembers(state) ?: return false
         val checked = GroupState(state.id, state.name, state.epoch, state.adminKey, verified, state.signature)
         // Sustitucion de identidad: mismo alias que un miembro/contacto conocido, clave nueva.
         val knownAliases = HashMap<String, String>()
@@ -2192,7 +2231,7 @@ class Messenger(
                 SYNC_GROUP -> {
                     val b = Wire.split(body, maxFields = 3, maxFieldBytes = MAX_GROUP_UPDATE_BYTES)
                     if (b.size != 3 || b[1].size != 1 || b[2].size != 1) return false
-                    val state = try { GroupState.fromBytes(b[0]) } catch (_: Exception) { return false }
+                    val state = try { parseGroupState(b[0]) } catch (_: Exception) { return false }
                     if (state.members.none { it.contactId == accountId }) return true
                     val existing = groupMap[state.idHex]
                     if (existing != null && state.epoch < existing.state.epoch) return true
@@ -2600,7 +2639,7 @@ class Messenger(
                 name.startsWith("group/") -> {
                     val f = Wire.split(value)
                     if (f.size !in 2..3) throw CryptoFailure("Backup content is corrupt.")
-                    GroupState.fromBytes(f[0])
+                    parseGroupState(f[0])
                 }
                 name.startsWith("chat/") -> Wire.split(value).forEach { ChatMessage.fromBytes(it) }
             }

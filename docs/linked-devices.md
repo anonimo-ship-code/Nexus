@@ -1,4 +1,4 @@
-# Dispositivos vinculados (D2-D5a)
+# Dispositivos vinculados (D2-D5b)
 
 Nexus de ordenador coexiste con el móvil como WhatsApp: misma cuenta,
 dispositivos vinculados. La clave privada principal nunca sale del móvil.
@@ -44,8 +44,7 @@ dispositivos vinculados. La clave privada principal nunca sale del móvil.
   dispositivo del destinatario; el estado solo sube. Todas las copias
   comparten id de mensaje; el recibo nombra la copia en el cable.
 - El 1:1 contra una tarjeta v2 no cambia de formato: un cliente viejo
-  sigue hablando con el primario como siempre. Los grupos siguen por
-  primario hasta D5.
+  sigue hablando con el primario como siempre. Los grupos por dispositivos llegan en D5a.
 
 ## Qué hace D4
 
@@ -69,13 +68,51 @@ dispositivos vinculados. La clave privada principal nunca sale del móvil.
 - Al vincular otro ordenador, los demás aparatos reciben la tarjeta v3
   nueva para que su fan-out lo incluya.
 - Puerto, relés y direcciones son de cada aparato y no se sincronizan.
-  Los grupos siguen por primario hasta D5.
+  Los grupos por dispositivos llegan en D5a.
 
-## Qué no hace todavía (D5)
+## Qué hace D5a
 
-- **D5**: revocación y rotaciones, renovación de certificados, grupos por
-  dispositivos, QR PNG en escritorio, instaladores.
+- **Revocación desde el móvil** (Ajustes > Dispositivos > Revocar, con
+  confirmación): sube la época de revocación, reemite los certificados de
+  los dispositivos que quedan, borra sesiones y cola hacia el revocado,
+  rota la epoch de los grupos que administras y reparte la tarjeta v3
+  nueva a cada dispositivo de tus contactos y a tus otros aparatos. Al
+  aplicarla, los contactos purgan al revocado: deja de recibir fan-out y
+  de resolverse como la cuenta, sin poder impedirlo. Una tarjeta de época
+  vieja se rechaza como rollback.
+- Al revocado se le manda un último aviso y un cliente honesto se
+  desvincula solo. Lo ya sincronizado en ese ordenador no se puede borrar
+  a distancia: revocar corta el futuro, no el pasado, y así se dice en la
+  UI.
+- **Renovación de certificados**: el primario renueva los que caducan en
+  30 días o menos (al arrancar, a mano en Ajustes, o cuando un vinculado
+  pide la foto de sincronización) y el vinculado adopta el suyo nuevo.
+- **Grupos por dispositivos**: copia por aparato de cada miembro con id
+  común, estado e historial de grupo sincronizados, y epoch de grupo
+  rotada al revocar. Administrar un grupo sigue siendo del primario; un
+  vinculado sí puede enviar al grupo como la cuenta.
+
+## Qué hace D5b
+
+- **QR PNG en escritorio**: la GUI enseña la solicitud de vinculación y
+  tu tarjeta como QR en pantalla y los guarda en PNG; la CLI hace lo
+  mismo con `--qr-png` y lee tarjetas/respuestas desde una imagen con
+  `--qr-image`. Si un texto no cabe en un QR (los bundles post-cuánticos
+  son grandes), se dice y el texto de siempre sigue valiendo.
+- **Notificaciones nativas** en la GUI con la bandeja del sistema, solo
+  mientras está abierta. Por defecto el aviso es genérico, sin remitente
+  ni texto, como en Android; enseñar el contenido es un opt-in explícito
+  que no se guarda entre sesiones.
+- **Autobloqueo GUI** por inactividad (1, 5 o 15 minutos, o nunca; por
+  defecto 5) y botón «Bloquear ahora»: para la red, suelta el motor y
+  vuelve a pedir la contraseña, que no se guarda en ningún sitio. Como el
+  bloqueo de app de Android, corta la sesión visible; no borra de la
+  memoria del proceso cada clave ya cargada.
+- **Instaladores en CI**: MSI en Windows, DMG en macOS y DEB en Linux
+  desde Actions, cada uno construido en su sistema, con su SHA-256 al
+  lado. Sin firma de instalador todavía: SmartScreen y Gatekeeper
+  avisarán la primera vez (firmarlos es D6 y cuesta dinero).
 
 Un ordenador comprometido no compromete la cuenta: no puede vincular
 otros dispositivos ni firmar tarjetas. Revocar corta el futuro, no borra
-lo ya sincronizado en ese ordenador (D5).
+lo ya sincronizado en ese ordenador.

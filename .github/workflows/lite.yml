@@ -52,6 +52,26 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: python3 desktop-lite/tools/interop_relay.py ./build-lite/nexus-lite
+      - name: Smoke vault i tarjeta CLI Lite (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        env:
+          NEXUS_LITE_PASSWORD: contrasena-larga-de-ci
+        run: |
+          rm -rf /tmp/alicia-lite /tmp/bob-lite
+          ./build-lite/nexus-lite init /tmp/alicia-lite Alicia relay:relay.example:47110
+          ./build-lite/nexus-lite init /tmp/bob-lite Bob relay:relay.example:47110
+          ./build-lite/nexus-lite card /tmp/alicia-lite > /tmp/alicia.card
+          ./build-lite/nexus-lite card /tmp/bob-lite --qr > /tmp/bob.card
+          ./build-lite/nexus-lite add-contact /tmp/bob-lite /tmp/alicia.card
+          ./build-lite/nexus-lite add-contact /tmp/alicia-lite /tmp/bob.card
+          ./build-lite/nexus-lite contacts /tmp/bob-lite | grep -q Alicia
+          ./build-lite/nexus-lite contacts /tmp/alicia-lite | grep -q Bob
+          ./build-lite/nexus-lite whoami /tmp/alicia-lite
+          if NEXUS_LITE_PASSWORD=contrasena-mala-larga ./build-lite/nexus-lite whoami /tmp/alicia-lite; then
+            echo "una contrasena mala abrio el vault"; exit 1
+          fi
+          ls -l /tmp/alicia-lite
       # el gcc -m32 de abajo necesita las cabeceras de 32 bits i el runner
       # de ubuntu no las trae de serie, sin esto peta bits/libc-header-start.h
       - name: Cabeceras de 32 bits para el i686 (solo Ubuntu)

@@ -41,9 +41,40 @@ jobs:
         run: |
           chmod +x gradlew || true
           ./gradlew :core:test :desktop-cli:installDist :desktop-gui:compileKotlin --stacktrace
+      # Fase D5b: instalador nativo de cada OS (MSI en Windows, DMG en
+      # macOS, DEB en Linux) con jpackage via Compose. Cada instalador
+      # solo se puede construir en su propio sistema, por eso la matriz.
+      # Sin firma de instalador (D6): SmartScreen/Gatekeeper avisaran.
+      - name: Instalar fakeroot para el DEB
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fakeroot
+      - name: Construir instalador
+        working-directory: nexus
+        shell: bash
+        run: ./gradlew :desktop-gui:packageDistributionForCurrentOS --stacktrace
+      - name: Sumas SHA-256 del instalador
+        shell: bash
+        run: |
+          cd nexus/desktop-gui/build/compose/binaries/main
+          find . -type f \( -name '*.msi' -o -name '*.dmg' -o -name '*.deb' \) -print0 |
+            while IFS= read -r -d '' f; do
+              if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f";
+              else shasum -a 256 "$f"; fi
+            done | tee SHA256SUMS.txt
+          test -s SHA256SUMS.txt
       - name: Guardar CLI
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Nexus-CLI-${{ matrix.os }}
           path: nexus/desktop-cli/build/install/nexus
+          if-no-files-found: error
+      - name: Guardar instalador
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Nexus-instalador-${{ matrix.os }}
+          path: |
+            nexus/desktop-gui/build/compose/binaries/main/**/*.msi
+            nexus/desktop-gui/build/compose/binaries/main/**/*.dmg
+            nexus/desktop-gui/build/compose/binaries/main/**/*.deb
+            nexus/desktop-gui/build/compose/binaries/main/SHA256SUMS.txt
           if-no-files-found: error

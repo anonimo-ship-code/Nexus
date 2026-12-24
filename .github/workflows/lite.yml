@@ -52,6 +52,14 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: python3 desktop-lite/tools/interop_relay.py ./build-lite/nexus-lite
+      # el gcc -m32 de abajo necesita las cabeceras de 32 bits i el runner
+      # de ubuntu no las trae de serie, sin esto peta bits/libc-header-start.h
+      - name: Cabeceras de 32 bits para el i686 (solo Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
       - name: i686 pentium3 sin SSE2 (solo Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash

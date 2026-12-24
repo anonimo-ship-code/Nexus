@@ -32,3 +32,31 @@ add_test(NAME test_crypto COMMAND test_crypto)
 
 add_executable(bench_crypto tools/bench_crypto.c)
 target_link_libraries(bench_crypto PRIVATE nexus_lite_crypto)
+
+# Fase L2a: cliente del rele v3 i CLI. Sin hilos ni asignacion
+# dinamica en el cliente; sockets i CSPRNG de la plataforma en net.c.
+add_library(nexus_lite_relay STATIC
+    src/relay.c
+    src/net.c
+)
+target_include_directories(nexus_lite_relay PUBLIC include)
+target_link_libraries(nexus_lite_relay PUBLIC nexus_lite_crypto)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nexus_lite_relay PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(WIN32)
+    target_link_libraries(nexus_lite_relay PUBLIC ws2_32 advapi32)
+endif()
+
+add_executable(test_relay tests/test_relay.c)
+target_link_libraries(test_relay PRIVATE nexus_lite_relay)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_relay PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME test_relay COMMAND test_relay)
+
+add_executable(nexus-lite tools/nexus_lite.c)
+target_link_libraries(nexus-lite PRIVATE nexus_lite_relay)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nexus-lite PRIVATE -Wall -Wextra -Wpedantic)
+endif()

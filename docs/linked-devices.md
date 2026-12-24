@@ -1,4 +1,4 @@
-# Dispositivos vinculados (D2-D4)
+# Dispositivos vinculados (D2-D5a)
 
 Nexus de ordenador coexiste con el móvil como WhatsApp: misma cuenta,
 dispositivos vinculados. La clave privada principal nunca sale del móvil.

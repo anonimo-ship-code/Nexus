@@ -69,13 +69,15 @@ Qué garantiza CI desde la fase 6 y qué no. Nexus sigue experimental.
    verificación estricta y el escaneo OSV de Gradle son reales. Activar
    dependency locking en los scripts va en ese mismo paso, con los
    lockfiles ya presentes. No se ha fabricado ningún hash a mano.
-2. Sin atestación de procedencia: el artefacto se liga al commit por
-   nombre, BUILD-INFO, SBOM y SHA256SUMS, pero no hay firma de
-   procedencia (exige permisos `id-token`/`attestations` de escritura
-   que no se han querido conceder al workflow que maneja la clave de
-   firma).
-3. `nexus/tools/nexus-relay.jar` sigue en el repo hasta verificar el
-   artefacto compilado desde fuente; CI ya no lo publica.
+2. Atestación de procedencia en job aparte (`atestacion` en
+   `build.yml`): descarga el artefacto ya compilado y lo atesta con
+   `actions/attest` fijada por SHA. Solo ese job tiene
+   `id-token`/`attestations` de escritura y no ve los secretos de
+   firma; el job que firma sigue con `contents: read`. Se verifica con
+   `gh attestation verify <archivo> --repo anonimo-ship-code/Nexus`.
+3. `nexus/tools/nexus-relay.jar` se retira del repo en el cierre 6B:
+   el artefacto compilado desde fuente ya está verificado en verde
+   (CI #278 y siguientes) y CI no lo publica desde 6B.
 4. Kalyna-512/512-GCM sigue sin vectores oficiales DSTU en CI ni
    contraste con segunda implementación (el estándar es de pago y los
    vectores de webs de terceros no se incorporan sin verificar contra

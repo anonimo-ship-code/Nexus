@@ -63,13 +63,13 @@ jobs:
             done | tee SHA256SUMS.txt
           test -s SHA256SUMS.txt
       - name: Guardar CLI
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Nexus-CLI-${{ matrix.os }}
           path: nexus/desktop-cli/build/install/nexus
           if-no-files-found: error
       - name: Guardar instalador
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Nexus-instalador-${{ matrix.os }}
           path: |

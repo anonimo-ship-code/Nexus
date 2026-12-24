@@ -242,9 +242,12 @@ class ChatMessage(
     var status: MessageStatus
 ) {
     /**
-     * D3: id de la copia en el cable k llego a este aparato, si difiere del
-     * id comun del mensaje. Los recibos de lectura lo nombran a el. Vacio
-     * en mensajes viejos i en los propios.
+     * D3: en un mensaje recibido, id de la copia en el cable k llego a
+     * este aparato, si difiere del id comun; los recibos de lectura lo
+     * nombran a el. En uno propio con fan-out, los ids de todas las
+     * copias separados por comas, para k un recibo k nombra una copia
+     * se pueda aplicar al mensaje comun aunke la copia ya aya salido
+     * del outbox. Vacio en mensajes viejos i en el 1:1 de siempre.
      */
     var wireId: String = ""
 

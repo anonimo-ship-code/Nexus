@@ -780,9 +780,10 @@ class Messenger(
         val payload = byteArrayOf(TEXT2) + Wire.concat(chatIdBytes, Wire.longBytes(now), Wire.utf8(text))
         var queued = 0
         var lastError: Exception? = null
+        val wireIds = ArrayList<String>()
         for (device in devices) {
             try {
-                enqueue(
+                wireIds += enqueue(
                     deviceContact(contact, device), payload, contactId, chatId,
                     awaitReceiptOverride = true
                 )
@@ -812,6 +813,11 @@ class Messenger(
             } catch (_: Exception) { /* un aparato mio caducado no bloquea el envio */ }
         }
         val msg = ChatMessage(chatId, true, accountId, text, now, MessageStatus.QUEUED)
+        // Los ids de cada copia en el cable se guardan con el mensaje: los
+        // recibos nombran la copia, i cuando llega el READ los DELIVERED
+        // ya an sacado las copias del outbox, asi k sin esta lista no ay
+        // forma de saber de k mensaje comun era esa copia.
+        msg.wireId = wireIds.joinToString(",")
         addMessage(contactId, msg)
         poke()
         msg
@@ -1411,7 +1417,14 @@ class Messenger(
                     it.wireMessageId == receiptId || (it.wireMessageId.isEmpty() && it.chatMessageId == receiptId)
                 }
                 if (copies.isNotEmpty()) { outbox.removeAll(copies); saveOutbox() }
-                val chatId = copies.firstOrNull()?.chatMessageId ?: receiptId
+                // Si la copia ya salio del outbox (el READ llega despues de
+                // los DELIVERED de cada aparato), la correspondencia copia ->
+                // mensaje comun esta en el wireId guardado con el mensaje.
+                val chatId = copies.firstOrNull()?.chatMessageId
+                    ?: conversations[contact.id]?.firstOrNull {
+                        it.outgoing && receiptId in it.wireId.split(",")
+                    }?.id
+                    ?: receiptId
                 updateStatus(contact.id, chatId, if (f[1][0].toInt() == 2) MessageStatus.READ else MessageStatus.DELIVERED)
                 FrameResult.AcceptedPersisted
             }

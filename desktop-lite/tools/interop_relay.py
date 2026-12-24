@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Interop L2a + L2b2: CLI Lite contra una implementacion independiente
+"""Interop L2a + L2b2 + L3: CLI Lite contra una implementacion independiente
 del rele v3 (5D3) escrita desde RelayServer.kt, por socket de verdad.
 Primera fase (L2a, seed-file): verifica firmas Ed25519, primer claim
 gana, FETCH2 paginado sin destruir i DELETE2 solo de secuencias
 confirmadas. Segunda fase (L2b2): dos instancias Lite de verdad
 (alice i bob, vault i tarjeta i contactos) se mandan texto sellado
 por el mismo rele mock i se comprueba texto i recibo en los dos
-sentidos. Solo CI (Ubuntu).
+sentidos. Tercera fase (L3): bob vincula un ordenador Lite como
+dispositivo de su cuenta, recibe la foto de contactos, manda como
+la cuenta con fan-out i copia propia, se le renueva el certificado
+i al revocarlo se desvincula solo. Solo CI (Ubuntu).
 Uso: interop_relay.py <ruta-al-binario-nexus-lite>"""
 import hashlib
 import socket
@@ -286,8 +289,69 @@ def main():
         run_lite("send", bob_dir, "alice", "hola alice")
         out = run_lite("poll", alice_dir)
         assert "hola alice" in out, out
-    print("interop rele v3 + sesiones alice/bob OK: "
-          "texto i recibo en los dos sentidos")
+        # --- Tercera fase L3: vinculado Lite --------------------------
+        # bob hace de primario i vincula un ordenador Lite de verdad:
+        # solicitud, aprobacion con foto inicial, respuesta sellada i
+        # aceptacion. El ordenador no tiene la clave principal de bob.
+        laptop_dir = os.path.join(tmp, "bob-laptop")
+        request_file = os.path.join(tmp, "link-request.txt")
+        response_file = os.path.join(tmp, "link-response.txt")
+        run_lite("init", laptop_dir, "ordenador", addr)
+        with open(request_file, "w") as f:
+            f.write(run_lite("link-request", laptop_dir,
+                             "Portatil de Bob") + "\n")
+        run_lite("approve-pairing", bob_dir, request_file,
+                 response_file)
+        out = run_lite("link-accept", laptop_dir, response_file)
+        assert "vinculado a la cuenta bob" in out, out
+        out = run_lite("devices", laptop_dir)
+        assert "Portatil de Bob" in out and "este aparato" in out, out
+        # la foto inicial trae el contacto alice sin añadirlo a mano
+        out = run_lite("poll", laptop_dir)
+        assert "alice" in out, out
+        out = run_lite("contacts", laptop_dir)
+        assert "alice" in out, out
+        # alice importa la tarjeta v3 de bob con sus dos aparatos
+        bob_account = os.path.join(tmp, "bob-account.card")
+        with open(bob_account, "w") as f:
+            f.write(run_lite("card", bob_dir, "--account") + "\n")
+        run_lite("add-contact", alice_dir, bob_account,
+                 "--allow-private")
+        # el vinculado manda como la cuenta: alice lo recibe i el
+        # movil de bob be la copia propia
+        run_lite("send", laptop_dir, "alice",
+                 "hola desde el vinculado")
+        out = run_lite("poll", alice_dir)
+        assert "hola desde el vinculado" in out, out
+        out = run_lite("poll", bob_dir)
+        assert "otro aparato" in out and \
+            "hola desde el vinculado" in out, out
+        out = run_lite("poll", laptop_dir)
+        assert "recibo" in out.lower(), out
+        # el movil manda i el vinculado be la copia propia
+        run_lite("send", bob_dir, "alice", "hola desde el movil")
+        out = run_lite("poll", laptop_dir)
+        assert "otro aparato" in out and \
+            "hola desde el movil" in out, out
+        out = run_lite("poll", alice_dir)
+        assert "hola desde el movil" in out, out
+        # alice manda a la cuenta de bob: fan-out a los dos aparatos
+        run_lite("send", alice_dir, "bob", "hola a los dos")
+        out = run_lite("poll", bob_dir)
+        assert "hola a los dos" in out, out
+        out = run_lite("poll", laptop_dir)
+        assert "hola a los dos" in out, out
+        # renovacion de certificado: el vinculado adopta el nuebo
+        run_lite("renew-certificates", bob_dir, "--force")
+        out = run_lite("poll", laptop_dir)
+        assert "renovado" in out, out
+        # revocacion: el aviso llega i el vinculado se desvincula solo
+        run_lite("revoke-device", bob_dir, "Portatil de Bob")
+        out = run_lite("poll", laptop_dir)
+        assert "revocado" in out, out
+        out = run_lite("whoami", laptop_dir)
+        assert "vinculado a la cuenta" not in out, out
+    print("interop rele v3 + sesiones alice/bob + vinculado L3 OK")
 
 
 if __name__ == "__main__":

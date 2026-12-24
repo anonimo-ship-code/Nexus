@@ -63,12 +63,14 @@ endif()
 
 # Fase L2b1: vault con KDF calibrado, identidad i tarjeta v2.
 # Fase L2b2: session.c entra en la misma libreria de estado, k las
-# sesiones biben en el vault i no merecen libreria aparte
+# sesiones biben en el vault i no merecen libreria aparte.
+# Fase L3: devices.c tambien, certificado/tarjeta v3/emparejamiento.
 add_library(nexus_lite_state STATIC
     src/wire.c
     src/vault.c
     src/card.c
     src/session.c
+    src/devices.c
 )
 target_include_directories(nexus_lite_state PUBLIC include)
 target_link_libraries(nexus_lite_state PUBLIC nexus_lite_relay)
@@ -90,3 +92,11 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_session PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME test_session COMMAND test_session)
+
+# test de dispositivos vinculados L3, enlazado a state como los demas
+add_executable(test_devices tests/test_devices.c)
+target_link_libraries(test_devices PRIVATE nexus_lite_state)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_devices PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME test_devices COMMAND test_devices)

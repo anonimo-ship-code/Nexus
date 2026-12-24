@@ -76,6 +76,8 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
     }
 
     private fun startRadio() {
+        // Guarda esplicita pal lint nuevo: supported() ya pide API 29, pero no sigue la llamada entre funciones.
+        if (Build.VERSION.SDK_INT < 29) return
         if (running || !supported(context) || !hasPermissions(context)) return
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
         if (!adapter.isEnabled) return
@@ -168,6 +170,8 @@ class BluetoothMeshTransport(context: Context, private val node: MeshNode) {
         if (lastSync.size > 256) lastSync.entries.iterator().let { iter -> while (iter.hasNext()) { if (now - iter.next().value > 10 * 60_000L) iter.remove() } } // las direcciones rotan: k no crezca para siempre
         pool.execute {
             try {
+                // La guarda de arriba se pierde al entrar en la lambda pal lint: se repite aki mismo.
+                if (Build.VERSION.SDK_INT < 29) return@execute
                 val socket = device.createInsecureL2capChannel(psm)
                 socket.connect()
                 runSession(socket)

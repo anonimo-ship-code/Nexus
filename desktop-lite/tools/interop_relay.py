@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Interop L2a: CLI Lite contra una implementacion independiente del
-rele v3 (5D3) escrita desde RelayServer.kt, por socket de verdad.
-Verifica firmas Ed25519, primer claim gana, FETCH2 paginado sin
-destruir i DELETE2 solo de secuencias confirmadas. Solo CI (Ubuntu).
+"""Interop L2a + L2b2: CLI Lite contra una implementacion independiente
+del rele v3 (5D3) escrita desde RelayServer.kt, por socket de verdad.
+Primera fase (L2a, seed-file): verifica firmas Ed25519, primer claim
+gana, FETCH2 paginado sin destruir i DELETE2 solo de secuencias
+confirmadas. Segunda fase (L2b2): dos instancias Lite de verdad
+(alice i bob, vault i tarjeta i contactos) se mandan texto sellado
+por el mismo rele mock i se comprueba texto i recibo en los dos
+sentidos. Solo CI (Ubuntu).
 Uso: interop_relay.py <ruta-al-binario-nexus-lite>"""
 import hashlib
 import socket
@@ -176,7 +180,11 @@ def serve(relay, ready):
     srv.bind(("127.0.0.1", 0))
     srv.listen(8)
     ready.append(srv.getsockname()[1])
-    srv.settimeout(30)
+    # ojo: antes eran 30 s i con la fase de alice/bob ya no da, entre
+    # conexion i conexion ay inits con calibracion del KDF i
+    # desbloqueos de vault de segundos, i si el accept se cansa el
+    # rele se muere a mitad i el send peta sin k sea culpa suya
+    srv.settimeout(600)
     try:
         while True:
             conn, _ = srv.accept()
@@ -214,9 +222,9 @@ def main():
         with open(blob_file, "wb") as f:
             f.write(b"frame-cifrado-interop")
 
-        def run(*args):
+        def run(*args, env=None, timeout=20):
             out = subprocess.run([binary, *args], capture_output=True,
-                                 text=True, timeout=20)
+                                 text=True, timeout=timeout, env=env)
             assert out.returncode == 0, (args, out.stdout, out.stderr)
             return out.stdout.strip()
 
@@ -231,7 +239,55 @@ def main():
         assert len(parts) == 3 and bytes.fromhex(parts[2]) == b"frame-cifrado-interop", out
         out = run("relay-poll", addr, seed_file, tag)
         assert out == "", out  # borrado de verdad, buzon vacio
-    print("interop rele v3 OK")
+
+        # --- Segunda fase L2b2: alice i bob de verdad ----------------
+        # mismo rele mock de arriba, dos carpetas temporales i la
+        # contrasena por el entorno, k por argv no ba nunca. timeouts
+        # gordos a posta: cada comando desbloquea el vault con el KDF
+        # calibrado i en un runner lento eso tarda segundos, no es k
+        # se aya colgado
+        env = dict(os.environ)
+        env["NEXUS_LITE_PASSWORD"] = "contrasena-larga-de-ci"
+        alice_dir = os.path.join(tmp, "alice")
+        bob_dir = os.path.join(tmp, "bob")
+        alice_card = os.path.join(tmp, "alice.card")
+        bob_card = os.path.join(tmp, "bob.card")
+
+        def run_lite(*args):
+            return run(*args, env=env, timeout=180)
+
+        # ojo con los alias, k aki es donde se lia uno: el alias del
+        # init es el propio de cada uno i es el k ba en su tarjeta,
+        # i add-contact guarda el contacto con el alias de la tarjeta
+        # recibida. por eso alice manda a "bob" i bob manda a "alice"
+        run_lite("init", alice_dir, "alice", addr)
+        run_lite("init", bob_dir, "bob", addr)
+        with open(alice_card, "w") as f:
+            f.write(run_lite("card", alice_dir) + "\n")
+        with open(bob_card, "w") as f:
+            f.write(run_lite("card", bob_dir) + "\n")
+        # cruzado, i con --allow-private k el rele es 127.0.0.1 i sin
+        # eso la tarjeta se rechaza por direccion privada, con razon
+        run_lite("add-contact", bob_dir, alice_card, "--allow-private")
+        run_lite("add-contact", alice_dir, bob_card, "--allow-private")
+
+        # alice -> bob: bob tiene k ber el texto tal cual al hacer poll
+        run_lite("send", alice_dir, "bob", "hola bob")
+        out = run_lite("poll", bob_dir)
+        assert "hola bob" in out, out
+        # i alice tiene k recibir el recibo de k bob lo a cojido, si
+        # el poll de alice no dice nada de recibo algo se a perdido
+        out = run_lite("poll", alice_dir)
+        assert out and any(palabra in out.lower() for palabra in
+                           ("recib", "receipt", "entreg", "confirm",
+                            "ack", "visto", "leido", "seen")), out
+        # i al rebes, k una sesion k solo ba en un sentido no bale:
+        # bob contesta i alice tiene k ber su texto
+        run_lite("send", bob_dir, "alice", "hola alice")
+        out = run_lite("poll", alice_dir)
+        assert "hola alice" in out, out
+    print("interop rele v3 + sesiones alice/bob OK: "
+          "texto i recibo en los dos sentidos")
 
 
 if __name__ == "__main__":

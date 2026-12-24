@@ -2,6 +2,7 @@ package org.nexus.desktop.cli
 
 import java.io.File
 import org.nexus.desktop.DesktopEngine
+import org.nexus.desktop.QrPng
 import org.nexus.p2p.messaging.ChatMessage
 import org.nexus.p2p.messaging.MessageStatus
 import org.nexus.p2p.relay.RelayServer
@@ -43,25 +44,44 @@ private fun run(engine: DesktopEngine, opts: Options) {
             println("Huella: ${m.myFingerprint}")
             println("Relés: ${m.settings().relays.joinToString().ifEmpty { "(ninguno: añade --relays host:puerto)" }}")
         }
-        "card" -> println(
-            when {
-                opts.has("account") -> m.myAccountCard().toText()
-                opts.has("qr") -> m.myCard().toQrText()
-                else -> m.myCard().toText()
-            }
-        )
+        "card" -> {
+            val qrText = if (opts.has("account")) m.myAccountCard().toQrText() else m.myCard().toQrText()
+            val png = opts.flag("qr-png")
+            if (png != null) {
+                // Fase D5b: la tarjeta como QR PNG para enseñarla o imprimirla.
+                QrPng.writePng(qrText, File(png))
+                println("QR de tu tarjeta guardado en $png")
+            } else println(
+                when {
+                    opts.has("account") -> m.myAccountCard().toText()
+                    opts.has("qr") -> qrText
+                    else -> m.myCard().toText()
+                }
+            )
+        }
         "link-request" -> {
             val name = opts.flag("name") ?: "Ordenador"
             val platform = System.getProperty("os.name") ?: "Escritorio"
             val request = m.pairingRequest(name, platform)
             println("Huella de este ordenador: ${request.fingerprint}")
+            val png = opts.flag("qr-png")
+            if (png != null) {
+                // Fase D5b: solicitud como QR PNG, para escanearla con el
+                // movil sin copiar texto. Si no cabe, QrPng lo dice i el
+                // texto de abajo sigue valiendo igual.
+                QrPng.writePng(request.toQrText(), File(png))
+                println("QR de la solicitud guardado en $png. Escanéalo con tu móvil en 10 minutos.")
+            }
             println("Enseña este QR/texto a tu móvil (Ajustes > Dispositivos > Vincular) en 10 minutos:")
             println(if (opts.has("qr")) request.toQrText() else request.toText())
         }
         "link-accept" -> {
             val text = opts.positional.getOrNull(0)
                 ?: opts.flag("file")?.let { File(it).readText() }
-                ?: error("Uso: nexus link-accept <respuesta> | --file respuesta.txt")
+                ?: opts.flag("qr-image")?.let {
+                    QrPng.readText(File(it)) ?: error("No se ve ningún QR legible en $it.")
+                }
+                ?: error("Uso: nexus link-accept <respuesta> | --file respuesta.txt | --qr-image respuesta.png")
             val account = m.acceptPairing(text.trim())
             println("Ordenador vinculado a la cuenta de ${account.alias} (${account.contactId}).")
             println("Dispositivos de la cuenta: ${account.devices.joinToString { it.name }}")
@@ -82,7 +102,10 @@ private fun run(engine: DesktopEngine, opts: Options) {
         "add-contact" -> {
             val text = opts.positional.getOrNull(0)
                 ?: opts.flag("file")?.let { File(it).readText() }
-                ?: error("Uso: nexus add-contact <tarjeta> | --file tarjeta.txt")
+                ?: opts.flag("qr-image")?.let {
+                    QrPng.readText(File(it)) ?: error("No se ve ningún QR legible en $it.")
+                }
+                ?: error("Uso: nexus add-contact <tarjeta> | --file tarjeta.txt | --qr-image tarjeta.png")
             val contact = m.addContact(text)
             println("Contacto añadido: ${contact.alias} (${contact.id})")
             println("Huella: ${m.contactFingerprint(contact.id)}")
@@ -232,22 +255,22 @@ private class Options(
             return Options(command, positional, flags)
         }
 
-        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir", "name")
+        private val VALUE_FLAGS = setOf("data", "alias", "relays", "file", "seconds", "wait", "port", "dir", "name", "qr-png", "qr-image")
     }
 }
 
 private fun printUsage() {
     println(
         """
-        Nexus Desktop CLI (D2) — compatible con Nexus Android (tarjetas v2/v3, sealed sender)
+        Nexus Desktop CLI (D5b) — compatible con Nexus Android (tarjetas v2/v3, sealed sender)
 
         Uso: nexus [--data carpeta] <comando> [opciones]
           init --alias Nombre --relays host:puerto[,host2:puerto]   crear/abrir identidad
-          card [--qr] [--account]                                   tu tarjeta v2 (o v3 con --account)
-          link-request [--name Nombre] [--qr]                       pedir vincularse a tu móvil
-          link-accept <respuesta> | --file respuesta.txt            aceptar la respuesta del móvil
+          card [--qr] [--account] [--qr-png tarjeta.png]            tu tarjeta v2 (o v3 con --account)
+          link-request [--name Nombre] [--qr] [--qr-png sol.png]    pedir vincularse a tu móvil
+          link-accept <respuesta> | --file f | --qr-image resp.png  aceptar la respuesta del móvil
           devices                                                   estado de vinculación
-          add-contact <tarjeta> | --file tarjeta.txt                añadir contacto
+          add-contact <tarjeta> | --file f | --qr-image tarjeta.png añadir contacto
           contacts                                                  listar contactos
           send <id|alias> <texto> [--wait segundos]                 enviar (relé/TCP)
           poll [--seconds 30]                                       recibir mensajes nuevos

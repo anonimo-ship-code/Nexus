@@ -1350,10 +1350,15 @@ typedef struct {
 /* Outbox propio de Lite, OJO: no es el outbox de Messenger.kt.
  * Clave "outbox" = Wire de items; cada item es
  *   Wire(contactId, sessionHex, frame, wireIdHex,
- *        byte awaitReceipt, byte transportState, long expires)
+ *        byte awaitReceipt, byte transportState, long expires,
+ *        deviceKeyHex, direccionesSeparadasPorSaltoDeLinea)
  * con los textos en utf8/hex como se ven, el frame tal cual sale
  * por el cable (byte 1 INIT o byte 2 DATA delante) i expires en
- * milisegundos. Maximo 8 items i el valor entero tiene k caber en
+ * milisegundos. Los dos ultimos campos los añadio L3 para saber a
+ * k aparato i a k direcciones va cada copia del fan-out; al
+ * cargar se acepta tambien el item viejo de 7 campos de L2b2,
+ * pero no uno de 8 ni de mas de 9, k eso ya no lo escribimos
+ * nosotros. Maximo 16 items i el valor entero tiene k caber en
  * los 32 KiB de un valor del vault. Las sesiones si son las de
  * Messenger.kt; el outbox no, i por eso si al cargar un item no
  * tiene esta forma exacta se para sin tocar la clave, no sea k
@@ -1646,8 +1651,12 @@ static int save_session_entry(cli_session_entry *entry)
 /* Lo k ocuparia un item ya serializado, con su prefijo de fuera. */
 static size_t outbox_item_wire_len(size_t frame_len)
 {
+    /* Direcciones: 8 de 128 i 7 saltos de linea entre ellas, 1031
+     * como mucho. Antes aki ponia 512 i la cuenta se kedaba corta
+     * con muchas direcciones largas: el techo sigue siendo el
+     * mismo, solo k ahora se cuenta bien antes de sellar. */
     size_t inner = (4 + 32) + (4 + 32) + (4 + frame_len) + (4 + 32) +
-                   (4 + 1) + (4 + 1) + (4 + 8) + (4 + 64) + (4 + 512);
+                   (4 + 1) + (4 + 1) + (4 + 8) + (4 + 64) + (4 + 1031);
     return 4 + inner;
 }
 
@@ -1705,7 +1714,10 @@ static size_t prune_outbox(int64_t now)
 static int save_outbox(void)
 {
     static uint8_t raw[NL_VAULT_VALUE_MAX];
-    static uint8_t item_raw[CLI_FRAME_MAX_BYTES + 256];
+    /* Frame entero mas el resto de campos del item, con las
+     * direcciones a tope incluidas, k si no el writer se kedaba
+     * sin sitio justo en el caso grande. */
+    static uint8_t item_raw[CLI_FRAME_MAX_BYTES + 1400];
     nl_wire_writer outer;
     size_t len = 0;
     size_t i;
@@ -1771,9 +1783,15 @@ static int load_outbox(int64_t now)
         nl_wire_field_view f[9];
         size_t fields = 0;
         cli_outbox_item *item = &cli_outbox[cli_outbox_count];
-        if (nl_wire_split(items[i].data, items[i].len, f, 7,
+        /* OJO con el numero de campos: save_outbox escribe 9
+         * desde L3 (los 7 de siempre mas aparato i direcciones)
+         * i aki se kedo el maximo en 7, asi k Lite rechazaba su
+         * propio outbox al recargarlo i el poll de alice petaba
+         * en el interop. Se aceptan 7 (vault de L2b2) o 9 (L3),
+         * ni 8 ni mas de 9: eso no lo escribimos nosotros. */
+        if (nl_wire_split(items[i].data, items[i].len, f, 9,
                           CLI_FRAME_MAX_BYTES, &fields) != NL_OK ||
-            fields != 7 ||
+            (fields != 7 && fields != 9) ||
             field_to_text(item->contact_id, sizeof(item->contact_id),
                           f[0]) != 0 ||
             !is_hex_text(item->contact_id, 32) ||
@@ -1799,27 +1817,50 @@ static int load_outbox(int64_t now)
         item->await_receipt = f[4].data[0];
         item->transport_state = f[5].data[0];
         item->expires = nl_wire_to_long(f[6].data);
-        if (fields > 7 && f[7].len == 64) {
+        if (fields == 9) {
+            /* Los campos de L3 tambien se validan enteros, no se
+             * salta en silencio lo k no cuadre: si el aparato no
+             * es hex de 64 o las direcciones no son 8 como mucho
+             * de 128 sin lineas vacias, esto no es nuestro outbox
+             * i se para sin tocar la clave, como con el resto. */
             char device_hex[65];
-            if (field_to_text(device_hex, sizeof(device_hex), f[7]) == 0)
-                parse_hex(device_hex, item->device_key, 32);
-        }
-        if (fields > 8) {
             const char *cursor = (const char *)f[8].data;
             const char *end = cursor + f[8].len;
-            while (cursor < end &&
-                   item->address_count < NL_MAX_ADDRESSES) {
+            int bad = 0;
+            if (field_to_text(device_hex, sizeof(device_hex),
+                              f[7]) != 0 ||
+                !is_hex_text(device_hex, 64) ||
+                parse_hex(device_hex, item->device_key, 32) != 0)
+                bad = 1;
+            if (f[8].len > 1031 ||
+                (f[8].len > 0 &&
+                 (memchr(f[8].data, '\0', f[8].len) != NULL ||
+                  memchr(f[8].data, '\r', f[8].len) != NULL ||
+                  f[8].data[f[8].len - 1] == '\n')))
+                bad = 1;
+            while (!bad && cursor < end) {
                 const char *nl = memchr(cursor, '\n',
                                         (size_t)(end - cursor));
                 size_t line = nl == NULL ? (size_t)(end - cursor)
                                          : (size_t)(nl - cursor);
-                if (line > 0 && line <= NL_ADDRESS_MAX) {
-                    memcpy(item->addresses[item->address_count],
-                           cursor, line);
-                    item->addresses[item->address_count][line] = '\0';
-                    item->address_count++;
+                if (line == 0 || line > NL_ADDRESS_MAX ||
+                    item->address_count >= NL_MAX_ADDRESSES) {
+                    bad = 1;
+                    break;
                 }
+                memcpy(item->addresses[item->address_count],
+                       cursor, line);
+                item->addresses[item->address_count][line] = '\0';
+                item->address_count++;
                 cursor = nl == NULL ? end : nl + 1;
+            }
+            if (bad) {
+                fprintf(stderr, "el outbox del vault no es el de "
+                                "Lite (igual es el de Messenger): "
+                                "no lo toco\n");
+                cli_outbox_count = 0;
+                memset(cli_outbox, 0, sizeof(cli_outbox));
+                return -1;
             }
         }
         cli_outbox_count++;

@@ -1,0 +1,57 @@
+name: Interop Lite con el núcleo Kotlin
+
+# La prueba k faltaba: Lite (C) contra el nucleo Kotlin real de
+# Android (:core compila las mismas fuentes de nexus/app), por el
+# rele JVM real. Si un lado cambia el protocolo i el otro no, esto
+# peta aki. Solo Ubuntu a posta: es un test de protocolo, no de
+# sistema operativo, i asi no depende de la cola de runners macOS.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop-lite/**'
+      - 'nexus/app/src/main/java/org/nexus/p2p/**'
+      - 'nexus/core/**'
+      - 'nexus/desktop-cli/**'
+      - 'nexus/relay/**'
+      - 'nexus/settings.gradle.kts'
+      - 'nexus/build.gradle.kts'
+      - '.github/workflows/interop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    name: Lite contra Kotlin (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Instalar Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      # la GUI FLTK no pinta nada en este test: sin ella no ay k
+      # descargar FLTK ni cabeceras X11, i el techo Lite no se toca
+      - name: Compilar la CLI Lite
+        shell: bash
+        run: |
+          cmake -S desktop-lite -B build-lite -DCMAKE_BUILD_TYPE=Release -DNEXUS_LITE_GUI=OFF
+          cmake --build build-lite --config Release --target nexus-lite
+      - name: Compilar la CLI Kotlin y el relé JVM
+        working-directory: nexus
+        shell: bash
+        run: |
+          chmod +x gradlew || true
+          ./gradlew :desktop-cli:installDist :relay:relayJar --stacktrace
+      - name: Interop real Lite contra Kotlin por el relé JVM
+        shell: bash
+        run: |
+          python3 desktop-lite/tools/interop_android.py \
+            --lite ./build-lite/nexus-lite \
+            --kotlin nexus/desktop-cli/build/install/nexus/bin/nexus \
+            --relay-jar nexus/relay/build/libs/nexus-relay.jar

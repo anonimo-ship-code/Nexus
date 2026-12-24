@@ -46,7 +46,8 @@ jobs:
             --write-verification-metadata sha256 --write-locks \
             testDebugUnitTest lintDebug assembleDebug \
             :relay:relayJar :app:cyclonedxDirectBom :relay:cyclonedxDirectBom \
-            :core:test :desktop-cli:compileKotlin --stacktrace
+            :core:test :desktop-cli:compileKotlin :desktop-gui:compileKotlin \
+            :app:compileReleaseKotlin :app:lintRelease --stacktrace
           ls -la gradle/verification-metadata.xml
           find . -name gradle.lockfile -not -path '*/build/*'
 

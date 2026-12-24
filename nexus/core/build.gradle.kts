@@ -28,7 +28,7 @@ sourceSets {
 }
 
 dependencies {
-    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     // Fase D5b: QR PNG en escritorio. Solo el core de ZXing, el mismo k
     // ya usa Android dentro de zxing-android-embedded; sin camara.
     implementation("com.google.zxing:core:3.5.3")

@@ -16,7 +16,7 @@ val nexusReleaseSigningConfigured =
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // API de bajo nivel: se usa directamente, sin rejistrar ni remplazar el provider de Android.
-    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // escaneo de QR (CaptureActivity) + el core de ZXing (para acer el QR)
     implementation("androidx.core:core:1.16.0")
 

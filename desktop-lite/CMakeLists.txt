@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: CC0-1.0
 cmake_minimum_required(VERSION 3.16)
-project(nexus_lite_crypto C)
+project(nexus_lite C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+# C++ solo en la cascara GUI FLTK, como manda el diseño Lite.
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(nexus_lite_crypto STATIC
     src/util.c
@@ -56,7 +60,7 @@ endif()
 add_test(NAME test_relay COMMAND test_relay)
 
 add_executable(nexus-lite tools/nexus_lite.c)
-target_link_libraries(nexus-lite PRIVATE nexus_lite_state)
+target_link_libraries(nexus-lite PRIVATE nexus_lite_client)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(nexus-lite PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -100,3 +104,62 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_devices PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME test_devices COMMAND test_devices)
+
+# Fase L4: la logica de la CLI pasa a libreria cliente i la
+# comparten la CLI i la GUI, sin duplicar protocolo.
+add_library(nexus_lite_client STATIC
+    src/client.c
+)
+target_include_directories(nexus_lite_client PUBLIC include)
+target_link_libraries(nexus_lite_client PUBLIC nexus_lite_state)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(nexus_lite_client PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(test_client tests/test_client.c)
+target_link_libraries(test_client PRIVATE nexus_lite_client)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_client PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME test_client COMMAND test_client)
+
+# GUI FLTK 1.3 estatica, fijada por version i sha256 del tarball
+# oficial. Sin OpenGL ni Cairo ni ejemplos: render por software,
+# k la GPU integrada del Pentium III no da para mas i el techo
+# de consumo manda tambien en un PC actual. Solo se enlaza el
+# nucleo fltk, no images/forms/gl.
+option(NEXUS_LITE_GUI "compilar la GUI FLTK Lite" ON)
+if(NEXUS_LITE_GUI)
+    include(FetchContent)
+    set(OPTION_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(OPTION_USE_GL OFF CACHE BOOL "" FORCE)
+    set(OPTION_CAIRO OFF CACHE BOOL "" FORCE)
+    set(OPTION_USE_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
+    set(OPTION_USE_SYSTEM_LIBJPEG OFF CACHE BOOL "" FORCE)
+    set(OPTION_USE_SYSTEM_LIBPNG OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_TEST OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(fltk
+        URL https://www.fltk.org/pub/fltk/1.3.9/fltk-1.3.9-source.tar.gz
+        URL_HASH SHA256=d736b0445c50d607432c03d5ba5e82f3fba2660b10bc1618db8e077a42d9511b
+    )
+    FetchContent_GetProperties(fltk)
+    if(NOT fltk_POPULATED)
+        FetchContent_Populate(fltk)
+        add_subdirectory(${fltk_SOURCE_DIR} ${fltk_BINARY_DIR}
+                         EXCLUDE_FROM_ALL)
+    endif()
+    add_executable(nexus-lite-gui gui/nexus_lite_gui.cpp)
+    target_include_directories(nexus-lite-gui PRIVATE
+        ${fltk_SOURCE_DIR} ${fltk_BINARY_DIR})
+    target_link_libraries(nexus-lite-gui PRIVATE
+        nexus_lite_client fltk)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(nexus-lite-gui PRIVATE
+            -Wall -Wextra)
+    endif()
+    if(APPLE)
+        target_link_libraries(nexus-lite-gui PRIVATE
+            "-framework Cocoa" "-framework Carbon")
+    endif()
+endif()
